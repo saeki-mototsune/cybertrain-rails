@@ -112,6 +112,93 @@ The binary reads its own settings from the environment
 guide); `config.cybertrain.env` adds variables to what `ctrain:server` and a
 development server get.
 
+## Sharing Rails' database
+
+cybertrain can use the database Rails manages, so its models read and write
+the tables Rails' migrations made:
+
+```ruby
+# config/initializers/cybertrain.rb
+config.cybertrain.database = :primary   # a database of config/database.yml
+```
+
+The server this gem starts, `ctrain:server`, `ctrain:migrate` and
+`ctrain:schema` then get the variable cybertrain reads its database from,
+built from Rails' configuration for the current environment (database.yml,
+or `DATABASE_URL`), without Rails connecting:
+
+| Rails' adapter | cybertrain gets | cybertrain application built with |
+| --- | --- | --- |
+| `sqlite3` | `CYBERTRAIN_DATABASE`: the file's absolute path | `require "cybertrain"` (the default) |
+| `mysql2`, `trilogy` | `DATABASE_URL`: `mysql://USER:PASSWORD@HOST:PORT/NAME?ssl_mode=...` | `require "cybertrain/mysql"` (`cybertrain new --database=mysql`) |
+| `postgresql` and others | refused: cybertrain has no driver for them | |
+
+`bin/rails generate cybertrain:install` does this when Rails' primary
+database is SQLite or MySQL: it makes the cybertrain application for the
+same database and writes the line above (`--skip-database` keeps
+cybertrain on a database of its own). An application built for the other
+database is refused with the line to change in `app/ctrain/bin/NAME.rb`.
+
+### The schema: Rails owns it
+
+cybertrain compiles its models from `app/ctrain/db/schema.rb`. With a
+shared database, write migrations in Rails as usual and let cybertrain read
+the result:
+
+```sh
+bin/rails generate migration CreateArticles title:string body:text
+bin/rails db:migrate          # in development, also runs ctrain:schema
+bin/rails ctrain:schema       # cybertrain db schema: app/ctrain/db/schema.rb from the database
+```
+
+`ctrain:schema` runs `cybertrain db schema`, which dumps the database as it
+is (cybertrain's guide, "Taking over a database Rails created"): Rails'
+types, datetimes, booleans and json columns read as they are, a table
+without an integer `id` (a join table, `id: :uuid`) gets no model, and the
+Rails versions in `schema_migrations` (the same table in both) show as
+`applied (no file)` in `cybertrain db status`. After `db:migrate` and
+`db:rollback` in development it runs on its own
+(`config.cybertrain.schema_after_migrate = false` turns that off); a failure
+there is a warning, since the migration has already run.
+
+cybertrain keeps its own services in tables named `cybertrain_*` (jobs,
+cache, streams, leases, the scheduler). They are created in the shared
+database when first used, and this gem keeps them out of Rails'
+`db/schema.rb` (`ActiveRecord::SchemaDumper.ignore_tables`).
+
+Migrations written in `app/ctrain/db/migrate` still run with
+`ctrain:migrate`, on the shared database; run `bin/rails db:schema:dump`
+afterwards so Rails' `db/schema.rb` sees the change. Keeping all of them in
+Rails is simpler.
+
+### MySQL
+
+- cybertrain connects over TCP: a database.yml entry with only `socket:`
+  is refused; give it `host: 127.0.0.1`. Without a host, `127.0.0.1` is
+  used.
+- cybertrain verifies the server's certificate or uses no TLS at all, and
+  the latter only to localhost or a private address. Rails' `ssl_mode`
+  maps as: `DISABLED` to `disabled`; `REQUIRED`, `VERIFY_CA`,
+  `VERIFY_IDENTITY` to `verify`; unset or `PREFERRED` (mysql2's default) to
+  `disabled` for a local or private host and `verify` for any other.
+- `connect_timeout`, `read_timeout` and `write_timeout` are passed on.
+- To use another URL, set `config.cybertrain.env["DATABASE_URL"]`, which
+  wins over the generated one.
+
+### What sharing does not do
+
+- `ctrain:test` (`cybertrain test`) builds its test database from
+  cybertrain's own migrations only, so the tables Rails owns are missing
+  there. Testing cybertrain code against them needs a change in
+  CyberTrain (loading `db/schema.rb` into the test database); until then
+  test it through Rails' request tests against a running server.
+- Each process has its own connection pool. On SQLite both use WAL and
+  wait on locks, as two Rails processes would; long write transactions on
+  one side make the other wait.
+- Table names are shared: a cybertrain `generate authentication` would
+  make `users` and `sessions` tables beside Rails' own. Use Rails' tables,
+  or other names.
+
 ## Rake tasks
 
 | Task | Runs, in app/ctrain |
@@ -119,6 +206,7 @@ development server get.
 | `ctrain:build` | `cybertrain build` |
 | `ctrain:server` | `dist/NAME server` (`cybertrain server PORT` in development), in the foreground |
 | `ctrain:migrate` | `dist/NAME migrate`, or `cybertrain db migrate` in development or before a build |
+| `ctrain:schema` | `cybertrain db schema` on the shared database (above) |
 | `ctrain:test` | `cybertrain test` |
 
 ## Configuration
@@ -138,6 +226,8 @@ In `config/initializers/cybertrain.rb` or `config/application.rb`:
 | `config.cybertrain.preserve_host` | `true` | send the browser's `Host` upstream (else `host:port`) |
 | `config.cybertrain.open_timeout` / `read_timeout` / `boot_timeout` | `5` / `60` / `120` | seconds |
 | `config.cybertrain.build_on_precompile` | `false` | `assets:precompile` runs `ctrain:build` |
+| `config.cybertrain.database` | `nil` | a database of database.yml cybertrain uses too (`:primary`; `true` is `:primary`) |
+| `config.cybertrain.schema_after_migrate` | `true` | with a shared database, `db:migrate` and `db:rollback` run `ctrain:schema` in development |
 
 ## What the proxy does
 
@@ -167,5 +257,6 @@ bundle install
 bundle exec rake test
 ```
 
-They need `railties`, `actionpack`, `rack` and `webrick`, and use a stand-in
-server, not Spinel.
+They need `railties`, `actionpack`, `activerecord`, `sqlite3`, `rack` and
+`webrick`, and use a stand-in server and a stand-in `cybertrain` command, not
+Spinel.

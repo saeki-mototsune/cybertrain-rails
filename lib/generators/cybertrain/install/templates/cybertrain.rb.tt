@@ -15,6 +15,16 @@ Rails.application.configure do
   # Build the binary when assets:precompile runs (needs Spinel there).
   # config.cybertrain.build_on_precompile = true
 
+  # The database Rails manages that cybertrain uses too (a name from
+  # config/database.yml). Its tables reach cybertrain's models through
+  # app/ctrain/db/schema.rb: bin/rails ctrain:schema writes it, and Rails'
+  # db:migrate runs that in development.
+<% if shared_database -%>
+  config.cybertrain.database = :primary
+<% else -%>
+  # config.cybertrain.database = :primary
+<% end -%>
+
   # Extra environment for the server, such as its secret.
   # config.cybertrain.env = { "CYBERTRAIN_SECRET_KEY_BASE" => ENV["CYBERTRAIN_SECRET_KEY_BASE"] }
 end

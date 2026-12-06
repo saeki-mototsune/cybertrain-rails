@@ -6,7 +6,10 @@ module Cybertrain
     #
     # Creates the cybertrain application in app/ctrain (`cybertrain new
     # ctrain`, run in app/), writes config/initializers/cybertrain.rb and
-    # adds an example route.
+    # adds an example route. When Rails' primary database is SQLite or
+    # MySQL, the cybertrain application is made for the same database and
+    # the initializer shares it (config.cybertrain.database = :primary);
+    # --skip-database leaves cybertrain on a database of its own.
     class InstallGenerator < ::Rails::Generators::Base
       source_root File.expand_path("templates", __dir__)
 
@@ -14,6 +17,8 @@ module Cybertrain
                               desc: "Do not run `cybertrain new` (app/ctrain exists or is made by hand)"
       class_option :new_options, type: :string, default: "",
                                  desc: "Options for `cybertrain new`, such as \"--path ~/src/CyberTrain\""
+      class_option :skip_database, type: :boolean, default: false,
+                                   desc: "Do not share Rails' primary database with cybertrain"
 
       def create_application
         root = Cybertrain::Rails.config.root_path
@@ -25,7 +30,9 @@ module Cybertrain
         parent = root.dirname
         FileUtils.mkdir_p(parent)
         cli = Cybertrain::Rails.config.cli
-        command = [cli, "new", root.basename.to_s, *options[:new_options].split]
+        extra = options[:new_options].split
+        extra << "--database=mysql" if shared_database == :mysql && extra.none? { |o| o.start_with?("--database") }
+        command = [cli, "new", root.basename.to_s, *extra]
         say_status :run, "#{command.join(" ")} (in #{relative(parent)})"
         return if system(*command, chdir: parent.to_s)
 
@@ -56,9 +63,33 @@ module Cybertrain
             3. For production: bin/rails ctrain:build, then run bin/rails ctrain:server
                beside the Rails server (Procfile, systemd, Kamal accessory...).
         TEXT
+        return unless shared_database
+
+        say <<~TEXT
+            4. cybertrain shares Rails' primary database. Write migrations in Rails, then
+               bin/rails db:migrate (or bin/rails ctrain:schema): app/ctrain/db/schema.rb
+               follows, and cybertrain makes its models from it.
+        TEXT
       end
 
       private
+
+      # :sqlite or :mysql when the cybertrain application shares Rails'
+      # primary database, nil when it keeps its own.
+      def shared_database
+        return @shared_database if defined?(@shared_database)
+
+        @shared_database = nil
+        return nil if options[:skip_database]
+
+        begin
+          hash = Cybertrain::Rails::Database.configuration_for("primary", ::Rails.env)
+          @shared_database = Cybertrain::Rails::Database.kind_of(hash[:adapter])
+        rescue Cybertrain::Rails::Error => e
+          say_status :skip, "sharing the database: #{e.message}", :yellow
+        end
+        @shared_database
+      end
 
       def relative(path)
         path.relative_path_from(::Rails.root).to_s
