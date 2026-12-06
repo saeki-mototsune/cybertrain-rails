@@ -1,0 +1,128 @@
+require_relative "test_helper"
+
+class ProxyTest < Minitest::Test
+  def setup
+    @upstream = CybertrainRailsTest::Upstream.new
+    @config = CybertrainRailsTest.config_for(@upstream.port)
+    @proxy = Cybertrain::Rails::Proxy.new(config: @config)
+  end
+
+  def teardown
+    @upstream.shutdown
+  end
+
+  def call(path, method: "GET", body: nil, headers: {})
+    opts = { method: method, "REMOTE_ADDR" => "203.0.113.9" }.merge(headers)
+    opts[:input] = body if body
+    env = Rack::MockRequest.env_for("http://rails.example:3000#{path}", opts)
+    @proxy.call(env)
+  end
+
+  def echo(*args, **kw)
+    response = call(*args, **kw)
+    [response, JSON.parse(CybertrainRailsTest.body_of(response))]
+  end
+
+  def test_forwards_method_path_query_and_body
+    response, seen = echo("/reports/7?x=1&y=2", method: "POST", body: "a=1",
+                                                headers: { "CONTENT_TYPE" => "application/x-www-form-urlencoded" })
+    assert_equal 200, response[0]
+    assert_equal "POST", seen["method"]
+    assert_equal "/reports/7", seen["path"]
+    assert_equal "x=1&y=2", seen["query"]
+    assert_equal "a=1", seen["body"]
+    assert_equal "application/x-www-form-urlencoded", seen["headers"]["content-type"]
+    assert_equal "yes", response[1]["x-upstream"]
+  end
+
+  def test_sets_forwarded_headers_and_keeps_host
+    _response, seen = echo("/x", headers: { "HTTP_X_FORWARDED_FOR" => "198.51.100.1",
+                                           "action_dispatch.request_id" => "req-123" })
+    headers = seen["headers"]
+    assert_equal "rails.example:3000", headers["host"]
+    assert_equal "rails.example:3000", headers["x-forwarded-host"]
+    assert_equal "http", headers["x-forwarded-proto"]
+    assert_equal "198.51.100.1, 203.0.113.9", headers["x-forwarded-for"]
+    assert_equal "req-123", headers["x-request-id"]
+  end
+
+  def test_host_can_be_the_upstream_address
+    @config.preserve_host = false
+    _response, seen = echo("/x")
+    assert_equal "127.0.0.1:#{@upstream.port}", seen["headers"]["host"]
+    assert_equal "rails.example:3000", seen["headers"]["x-forwarded-host"]
+  end
+
+  def test_drops_hop_by_hop_request_headers
+    _response, seen = echo("/x", headers: { "HTTP_CONNECTION" => "keep-alive, x-secret",
+                                           "HTTP_X_SECRET" => "1", "HTTP_TE" => "trailers" })
+    refute seen["headers"].key?("x-secret")
+    refute seen["headers"].key?("te")
+  end
+
+  def test_strip_prefix
+    proxy = Cybertrain::Rails::Proxy.new(config: @config, strip_prefix: "/api/v2")
+    env = Rack::MockRequest.env_for("http://rails.example/api/v2/items?q=1")
+    seen = JSON.parse(CybertrainRailsTest.body_of(proxy.call(env)))
+    assert_equal "/items", seen["path"]
+    env = Rack::MockRequest.env_for("http://rails.example/api/v2")
+    assert_equal "/", JSON.parse(CybertrainRailsTest.body_of(proxy.call(env)))["path"]
+    env = Rack::MockRequest.env_for("http://rails.example/api/v20")
+    assert_equal "/api/v20", JSON.parse(CybertrainRailsTest.body_of(proxy.call(env)))["path"]
+  end
+
+  def test_passes_redirects_through
+    response = call("/redirect")
+    assert_equal 303, response[0]
+    # WEBrick makes the location absolute, from the Host it was sent.
+    assert_equal "http://rails.example:3000/articles/1", response[1]["location"]
+  end
+
+  def test_keeps_each_set_cookie
+    response = call("/cookies")
+    cookies = Array(response[1]["set-cookie"]).flat_map { |v| v.split("\n") }
+    assert_equal 2, cookies.size
+    assert(cookies.any? { |c| c.start_with?("a=1") })
+    assert(cookies.any? { |c| c.start_with?("b=2") })
+  end
+
+  def test_compressed_body_is_passed_through_unchanged
+    response = call("/gzip", headers: { "HTTP_ACCEPT_ENCODING" => "gzip" })
+    assert_equal "gzip", response[1]["content-encoding"]
+    body = CybertrainRailsTest.body_of(response)
+    assert_equal "compressed body", Zlib::GzipReader.new(StringIO.new(body)).read
+  end
+
+  def test_streams_chunks_as_they_arrive
+    response = call("/stream")
+    assert_equal "text/event-stream", response[1]["content-type"]
+    refute response[1].key?("transfer-encoding")
+    chunks = []
+    response[2].each { |chunk| chunks << chunk }
+    response[2].close
+    assert_equal "data: 0\n\ndata: 1\n\ndata: 2\n\n", chunks.join
+    assert_operator chunks.size, :>=, 2, "the body should arrive in pieces, not buffered"
+  end
+
+  def test_head_request
+    response = call("/x", method: "HEAD")
+    assert_equal 200, response[0]
+    assert_equal "", CybertrainRailsTest.body_of(response)
+  end
+
+  def test_bad_gateway_when_nothing_listens
+    config = CybertrainRailsTest.config_for(CybertrainRailsTest.free_port)
+    proxy = Cybertrain::Rails::Proxy.new(config: config)
+    response = proxy.call(Rack::MockRequest.env_for("http://rails.example/x"))
+    assert_equal 502, response[0]
+    assert_match(/not answering/, CybertrainRailsTest.body_of(response))
+  end
+
+  def test_service_unavailable_when_the_server_does_not_start
+    supervisor = Object.new
+    def supervisor.ensure_running = raise(Cybertrain::Rails::Unavailable, "did not answer")
+    proxy = Cybertrain::Rails::Proxy.new(config: @config, supervisor: supervisor)
+    response = proxy.call(Rack::MockRequest.env_for("http://rails.example/x"))
+    assert_equal 503, response[0]
+  end
+end

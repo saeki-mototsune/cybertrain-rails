@@ -1,0 +1,5 @@
+*.gem
+Gemfile.lock
+.bundle/
+test/fixtures/rails_app/tmp/
+test/fixtures/rails_app/log/

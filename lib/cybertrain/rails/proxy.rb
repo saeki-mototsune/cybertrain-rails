@@ -1,0 +1,221 @@
+require "net/http"
+require "rack"
+
+module Cybertrain
+  module Rails
+    # The Rack endpoint a `cybertrain` route points at: forwards the request
+    # to the cybertrain server over HTTP and streams its response back.
+    #
+    # The path is sent as Rails received it (PATH_INFO), so the cybertrain
+    # application's routes are written with the same paths as the Rails
+    # routes that lead to them. `strip_prefix:` removes a leading prefix
+    # first; cybertrain has no mount point, so the links it writes then lack
+    # the prefix (use it for APIs, not pages).
+    class Proxy
+      # Hop-by-hop headers (RFC 9110 7.6.1), never forwarded either way.
+      HOP_BY_HOP = %w[
+        connection keep-alive proxy-authenticate proxy-authorization proxy-connection
+        te trailer transfer-encoding upgrade
+      ].freeze
+
+      METHODS = {
+        "GET" => Net::HTTP::Get, "HEAD" => Net::HTTP::Head, "POST" => Net::HTTP::Post,
+        "PUT" => Net::HTTP::Put, "PATCH" => Net::HTTP::Patch, "DELETE" => Net::HTTP::Delete,
+        "OPTIONS" => Net::HTTP::Options
+      }.freeze
+
+      # How many body chunks may wait between the upstream reader and the
+      # Rack server writing them to the client.
+      QUEUE_DEPTH = 16
+
+      attr_reader :strip_prefix
+
+      def initialize(config:, supervisor: nil, strip_prefix: nil)
+        @config = config
+        @supervisor = supervisor
+        @strip_prefix = normalize_prefix(strip_prefix)
+      end
+
+      def call(env)
+        request_class = METHODS[env["REQUEST_METHOD"]]
+        return error(405, "cybertrain-rails does not forward #{env["REQUEST_METHOD"]}") unless request_class
+
+        begin
+          @supervisor&.ensure_running
+        rescue Error => e
+          return error(503, e.message)
+        end
+
+        forward(env, request_class)
+      end
+
+      # The path the cybertrain server receives, with the query string.
+      def upstream_path(env)
+        path = env["PATH_INFO"].to_s
+        path = "/" if path.empty?
+        if @strip_prefix && (path == @strip_prefix || path.start_with?("#{@strip_prefix}/"))
+          path = path.delete_prefix(@strip_prefix)
+          path = "/#{path}" unless path.start_with?("/")
+        end
+        query = env["QUERY_STRING"].to_s
+        query.empty? ? path : "#{path}?#{query}"
+      end
+
+      # The request headers sent upstream, as {name => value}.
+      def upstream_headers(env)
+        headers = {}
+        env.each do |key, value|
+          next unless key.start_with?("HTTP_") && value.is_a?(String)
+          next if key == "HTTP_VERSION"
+
+          name = key.delete_prefix("HTTP_").downcase.tr("_", "-")
+          headers[name] = value
+        end
+        headers["content-type"] = env["CONTENT_TYPE"] if present?(env["CONTENT_TYPE"])
+        headers["content-length"] = env["CONTENT_LENGTH"] if present?(env["CONTENT_LENGTH"])
+        drop_hop_by_hop(headers)
+
+        original_host = headers["host"] || "#{env["SERVER_NAME"]}:#{env["SERVER_PORT"]}"
+        headers["host"] = @config.preserve_host ? original_host : "#{@config.host}:#{@config.port}"
+        headers["x-forwarded-host"] ||= original_host
+        headers["x-forwarded-proto"] ||= env["rack.url_scheme"].to_s
+        client = env["REMOTE_ADDR"]
+        if present?(client)
+          previous = headers["x-forwarded-for"]
+          headers["x-forwarded-for"] = present?(previous) ? "#{previous}, #{client}" : client
+        end
+        request_id = env["action_dispatch.request_id"]
+        headers["x-request-id"] ||= request_id if present?(request_id)
+        headers
+      end
+
+      private
+
+      def forward(env, request_class)
+        headers = upstream_headers(env)
+        # With no Accept-Encoding of its own, Net::HTTP asks for gzip and
+        # inflates the body itself, while the client would still be sent
+        # the upstream's Content-Encoding: pass the client's choice through.
+        headers["accept-encoding"] ||= "identity"
+        request = request_class.new(upstream_path(env), "accept-encoding" => headers["accept-encoding"])
+        headers.each { |name, value| request[name] = value }
+        attach_body(request, env)
+
+        queue = SizedQueue.new(QUEUE_DEPTH)
+        thread = Thread.new { run_upstream(request, queue) }
+        thread.report_on_exception = false
+        kind, value = queue.pop
+        case kind
+        when :response
+          [value.code.to_i, response_headers(value), Body.new(queue, thread)]
+        when :error
+          thread.join
+          error(502, "cybertrain is not answering on #{@config.host}:#{@config.port}: #{value.class}: #{value.message}")
+        else
+          error(502, "cybertrain closed the connection without a response")
+        end
+      end
+
+      def run_upstream(request, queue)
+        http = Net::HTTP.new(@config.host, @config.port)
+        http.open_timeout = @config.open_timeout
+        http.read_timeout = @config.read_timeout
+        http.start do
+          http.request(request) do |response|
+            queue << [:response, response]
+            response.read_body { |chunk| queue << [:chunk, chunk] }
+          end
+        end
+        queue << [:done, nil]
+      rescue StandardError => e
+        queue << [:error, e]
+      end
+
+      def attach_body(request, env)
+        return unless request.request_body_permitted?
+
+        input = env["rack.input"]
+        return unless input
+
+        input.rewind if input.respond_to?(:rewind)
+        length = env["CONTENT_LENGTH"]
+        if present?(length)
+          request.body_stream = input
+        else
+          body = input.read
+          request.body = body if body && !body.empty?
+          request["content-length"] = body.to_s.bytesize.to_s if body && !body.empty?
+        end
+      end
+
+      def response_headers(response)
+        headers = {}
+        response.each_capitalized_name do |name|
+          key = name.downcase
+          next if HOP_BY_HOP.include?(key)
+
+          values = response.get_fields(name)
+          headers[key] = if key == "set-cookie" && Proxy.rack3?
+                           values
+                         else
+                           values.join(key == "set-cookie" ? "\n" : ", ")
+                         end
+        end
+        # The body is re-chunked by the Rack server; a length the upstream
+        # sent still matches, since the bytes are passed through unchanged.
+        headers
+      end
+
+      def drop_hop_by_hop(headers)
+        listed = headers["connection"].to_s.split(",").map { |n| n.strip.downcase }
+        (HOP_BY_HOP + listed).each { |name| headers.delete(name) }
+      end
+
+      def error(status, message)
+        [status, { "content-type" => "text/plain; charset=utf-8" }, ["#{message}\n"]]
+      end
+
+      def present?(value)
+        !value.nil? && !value.to_s.empty?
+      end
+
+      def normalize_prefix(prefix)
+        return nil if prefix.nil? || prefix == false
+
+        text = "/#{Routing.trim_slashes(prefix.to_s)}"
+        text == "/" ? nil : text
+      end
+
+      def self.rack3?
+        Gem::Version.new(Rack.release) >= Gem::Version.new("3")
+      end
+
+      # The response body: chunks the upstream thread reads, handed to the
+      # Rack server as they arrive (Server-Sent Events and Turbo Streams
+      # flow through). close stops the upstream read when the client goes
+      # away first.
+      class Body
+        def initialize(queue, thread)
+          @queue = queue
+          @thread = thread
+        end
+
+        def each
+          loop do
+            kind, value = @queue.pop
+            case kind
+            when :chunk then yield value
+            when :error then raise value
+            else break
+            end
+          end
+        end
+
+        def close
+          @thread.kill if @thread.alive?
+          @thread.join
+        end
+      end
+    end
+  end
+end

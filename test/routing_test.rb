@@ -1,0 +1,102 @@
+require_relative "test_helper"
+require "action_controller"
+
+class RoutingTest < Minitest::Test
+  class PagesController < ActionController::Base
+    def show
+      render plain: "rails"
+    end
+  end
+
+  def setup
+    @upstream = CybertrainRailsTest::Upstream.new
+    Cybertrain::Rails.reset!
+    Cybertrain::Rails.config = CybertrainRailsTest.config_for(@upstream.port)
+  end
+
+  def teardown
+    @upstream.shutdown
+    Cybertrain::Rails.reset!
+  end
+
+  def draw(&block)
+    routes = ActionDispatch::Routing::RouteSet.new
+    routes.draw(&block)
+    routes
+  end
+
+  def get(routes, path, method: "GET")
+    status, headers, body = Rack::MockRequest.new(routes).request(method, path).then do |r|
+      [r.status, r.headers, r.body]
+    end
+    seen = headers["x-upstream"] ? JSON.parse(body) : nil
+    [status, seen, body]
+  end
+
+  def test_prefix_form_sends_the_path_and_everything_under_it
+    routes = draw do
+      cybertrain "/reports"
+      get "/reports_page", to: "routing_test/pages#show"
+    end
+    assert_equal "/reports", get(routes, "/reports")[1]["path"]
+    assert_equal "/reports/2024/summary.json", get(routes, "/reports/2024/summary.json")[1]["path"]
+    assert_equal "DELETE", get(routes, "/reports/1", method: "DELETE")[1]["method"]
+    assert_equal "rails", get(routes, "/reports_page")[2]
+    assert_equal 404, get(routes, "/other")[0]
+  end
+
+  def test_prefix_form_names_the_route
+    routes = draw { cybertrain "/reports" }
+    assert_equal "/reports", routes.url_helpers.reports_path
+  end
+
+  def test_block_form_sends_only_the_routes_it_lists
+    routes = draw do
+      cybertrain do
+        get "/feed/:id", as: :feed
+        post "/ingest"
+      end
+    end
+    assert_equal "/feed/9", get(routes, "/feed/9")[1]["path"]
+    assert_equal "POST", get(routes, "/ingest", method: "POST")[1]["method"]
+    assert_equal 404, get(routes, "/ingest")[0]
+    assert_equal 404, get(routes, "/feed")[0]
+    assert_equal "/feed/3", routes.url_helpers.feed_path(3)
+  end
+
+  def test_block_form_with_a_path_and_scope
+    routes = draw do
+      scope "/admin" do
+        cybertrain "/tools" do
+          get "/status"
+          all "/files"
+        end
+      end
+    end
+    assert_equal "/admin/tools/status", get(routes, "/admin/tools/status")[1]["path"]
+    assert_equal "/admin/tools/files/a/b", get(routes, "/admin/tools/files/a/b")[1]["path"]
+  end
+
+  def test_strip_prefix_inside_a_scope
+    routes = draw do
+      scope "/api" do
+        cybertrain "/v2", strip_prefix: true
+      end
+    end
+    assert_equal "/items", get(routes, "/api/v2/items")[1]["path"]
+  end
+
+  def test_root_form_takes_everything_rails_does_not
+    routes = draw do
+      get "/rails", to: "routing_test/pages#show"
+      cybertrain "/"
+    end
+    assert_equal "rails", get(routes, "/rails")[2]
+    assert_equal "/", get(routes, "/")[1]["path"]
+    assert_equal "/any/thing", get(routes, "/any/thing")[1]["path"]
+  end
+
+  def test_needs_a_path_or_a_block
+    assert_raises(ArgumentError) { draw { cybertrain } }
+  end
+end

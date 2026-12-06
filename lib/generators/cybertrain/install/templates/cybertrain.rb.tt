@@ -1,0 +1,20 @@
+# cybertrain-rails: the cybertrain application in app/ctrain answers the
+# routes declared with `cybertrain` in config/routes.rb.
+Rails.application.configure do
+  # The cybertrain application's directory.
+  # config.cybertrain.root = "app/ctrain"
+
+  # Where its server listens (CTRAIN_PORT, else 3100). The proxy connects here.
+  # config.cybertrain.host = "127.0.0.1"
+  # config.cybertrain.port = 3100
+
+  # Start the server on the first request that needs it (development by
+  # default). In production run `bin/rails ctrain:server` as its own process.
+  # config.cybertrain.spawn = Rails.env.development?
+
+  # Build the binary when assets:precompile runs (needs Spinel there).
+  # config.cybertrain.build_on_precompile = true
+
+  # Extra environment for the server, such as its secret.
+  # config.cybertrain.env = { "CYBERTRAIN_SECRET_KEY_BASE" => ENV["CYBERTRAIN_SECRET_KEY_BASE"] }
+end
