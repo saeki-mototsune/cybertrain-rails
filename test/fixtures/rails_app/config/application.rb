@@ -1,5 +1,6 @@
 require "rails"
 require "action_controller/railtie"
+require "active_record/railtie"
 require "cybertrain/rails"
 
 module RailsApp
@@ -12,5 +13,6 @@ module RailsApp
     config.hosts << "rails.example"
     config.cybertrain.spawn = false
     config.cybertrain.cli = ENV.fetch("FAKE_CLI")
+    config.cybertrain.database = ENV["SHARE_DB"] if ENV["SHARE_DB"]
   end
 end

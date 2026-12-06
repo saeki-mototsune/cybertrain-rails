@@ -1,4 +1,5 @@
 require "cybertrain/rails/version"
+require "cybertrain/rails/database"
 require "cybertrain/rails/configuration"
 require "cybertrain/rails/supervisor"
 require "cybertrain/rails/proxy"

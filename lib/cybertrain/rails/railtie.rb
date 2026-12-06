@@ -13,6 +13,19 @@ module Cybertrain
         ::Rails.autoloaders.each { |loader| loader.ignore(root) }
       end
 
+      # With a shared database, cybertrain's own tables (cybertrain_jobs,
+      # cybertrain_cache...) live in Rails' database too: keep them out of
+      # Rails' db/schema.rb, as cybertrain keeps them out of its own.
+      # After the application's initializers, where config.cybertrain.database
+      # is usually set.
+      config.after_initialize do
+        if Cybertrain::Rails.config.database? && defined?(::ActiveRecord::SchemaDumper)
+          ignored = ::ActiveRecord::SchemaDumper.ignore_tables
+          pattern = Cybertrain::Rails::Database::FRAMEWORK_TABLES
+          ::ActiveRecord::SchemaDumper.ignore_tables = ignored + [pattern] unless ignored.include?(pattern)
+        end
+      end
+
       rake_tasks do
         load File.expand_path("tasks.rake", __dir__)
       end

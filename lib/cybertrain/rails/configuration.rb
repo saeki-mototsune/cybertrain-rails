@@ -42,6 +42,17 @@ module Cybertrain
       # precompiles assets also builds the binary. Needs Spinel on the
       # machine that builds.
       attr_accessor :build_on_precompile
+      # The database Rails manages that the cybertrain application uses too:
+      # the name of one of database.yml's databases (:primary, :animals),
+      # true for :primary, or nil (the default) to leave cybertrain on its
+      # own database. A server this gem starts, ctrain:server,
+      # ctrain:migrate and ctrain:schema get CYBERTRAIN_DATABASE (SQLite)
+      # or DATABASE_URL (MySQL) for it. See Database.
+      attr_accessor :database
+      # With a shared database, run ctrain:schema after Rails' db:migrate
+      # and db:rollback in development, so app/ctrain/db/schema.rb (which
+      # cybertrain makes its models from) follows Rails' migrations.
+      attr_accessor :schema_after_migrate
 
       def initialize
         @root = "app/ctrain"
@@ -57,6 +68,8 @@ module Cybertrain
         @boot_timeout = 120
         @preserve_host = true
         @build_on_precompile = false
+        @database = nil
+        @schema_after_migrate = true
       end
 
       # The application directory as an absolute Pathname.
@@ -64,8 +77,7 @@ module Cybertrain
         path = Pathname.new(root.to_s)
         return path if path.absolute?
 
-        base = defined?(::Rails.root) && ::Rails.root ? ::Rails.root : Pathname.new(Dir.pwd)
-        base.join(path)
+        rails_root.join(path)
       end
 
       # The [package] name in the application's spin.toml: the binary's
@@ -126,7 +138,36 @@ module Cybertrain
         }
         hosts = resolved_allowed_hosts
         result["CYBERTRAIN_ALLOWED_HOSTS"] = hosts.join(",") unless hosts.empty?
-        result.merge(env.to_h { |k, v| [k.to_s, v.to_s] })
+        result.merge(database_env).merge(env.to_h { |k, v| [k.to_s, v.to_s] })
+      end
+
+      # The name of the shared database in database.yml, or nil.
+      def database_name
+        case database
+        when nil, false then nil
+        when true then "primary"
+        else database.to_s
+        end
+      end
+
+      def database?
+        !database_name.nil?
+      end
+
+      # CYBERTRAIN_DATABASE or DATABASE_URL for the shared database, {}
+      # without one. Raises Error when cybertrain cannot use it (another
+      # adapter, or an application built for the other database).
+      def database_env
+        return {} unless database?
+
+        hash = Database.configuration_for(database_name, rails_env)
+        kind = Database.kind_of(hash[:adapter])
+        Database.check_application!(kind, root_path, app_name) if root_path.join("spin.toml").file?
+        Database.env_for(hash, root: rails_root)
+      end
+
+      def rails_root
+        defined?(::Rails.root) && ::Rails.root ? ::Rails.root : Pathname.new(Dir.pwd)
       end
 
       def resolved_allowed_hosts

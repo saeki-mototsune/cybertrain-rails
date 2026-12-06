@@ -21,26 +21,61 @@ module Cybertrain
           abort "#{command.first} is missing: run bin/rails ctrain:build first"
         end
         dir = config.server_dir
+        env = begin
+          config.server_env
+        rescue Error => e
+          abort "[cybertrain] #{e.message}"
+        end
         puts "[cybertrain] #{command.join(" ")} in #{dir} (port #{config.port})"
-        Kernel.exec(config.server_env, *command, chdir: dir.to_s)
+        Kernel.exec(env, *command, chdir: dir.to_s)
       end
 
       def migrate
         if config.development? || !File.executable?(config.binary_path.to_s)
-          cli("db", "migrate")
+          run([config.cli, "db", "migrate"], env: database_env)
         else
           run([config.binary_path.to_s, "migrate"], env: config.server_env, dir: config.server_dir)
         end
       end
 
-      def run(command, env: {}, dir: nil)
+      # `cybertrain db schema` on the shared database: writes
+      # app/ctrain/db/schema.rb from the tables Rails' migrations made, so
+      # the next build makes cybertrain models of them.
+      def schema
+        unless config.database?
+          abort "[cybertrain] ctrain:schema needs a shared database: set config.cybertrain.database = :primary"
+        end
+
+        run([config.cli, "db", "schema"], env: database_env)
+      end
+
+      # After Rails' db:migrate or db:rollback, in development with a shared
+      # database: ctrain:schema, warning instead of failing the migration
+      # (it has already been applied).
+      def schema_after_migrate
+        return unless config.database? && config.schema_after_migrate && config.development?
+        return unless config.root_path.directory?
+
+        run([config.cli, "db", "schema"], env: database_env, fail: :warn)
+      end
+
+      def database_env
+        config.database_env
+      rescue Error => e
+        abort "[cybertrain] #{e.message}"
+      end
+
+      def run(command, env: {}, dir: nil, fail: :abort)
         dir ||= require_root
         puts "[cybertrain] #{command.join(" ")} in #{dir}"
         ok = system(env, *command, chdir: dir.to_s)
-        return if ok
+        return true if ok
 
         status = ok.nil? ? "could not be started (is #{command.first} installed?)" : "failed"
-        abort "[cybertrain] #{command.first} #{status}"
+        message = "[cybertrain] #{command.first} #{status}"
+        abort message if fail == :abort
+        warn "#{message}; run bin/rails ctrain:schema once it is fixed"
+        false
       end
 
       def require_root
