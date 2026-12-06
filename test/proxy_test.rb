@@ -125,4 +125,23 @@ class ProxyTest < Minitest::Test
     response = proxy.call(Rack::MockRequest.env_for("http://rails.example/x"))
     assert_equal 503, response[0]
   end
+
+  def test_forward_headers_replace_what_the_browser_sent
+    @config.forward_headers = {
+      "X-User-Id" => ->(request) { request.cookies["uid"] },
+      "X-Role" => ->(_request) { nil },
+      "X-Static" => "fixed"
+    }
+    _, seen = echo("/me", headers: { "HTTP_COOKIE" => "uid=7", "HTTP_X_USER_ID" => "1", "HTTP_X_ROLE" => "admin" })
+    assert_equal "7", seen["headers"]["x-user-id"]
+    assert_nil seen["headers"]["x-role"]
+    assert_equal "fixed", seen["headers"]["x-static"]
+  end
+
+  def test_forward_headers_refuse_a_line_break
+    @config.forward_headers = { "X-User-Id" => ->(_request) { "1\r\nx-admin: 1" } }
+    response = call("/me")
+    assert_equal 503, response[0]
+    assert_match(/line break/, CybertrainRailsTest.body_of(response))
+  end
 end

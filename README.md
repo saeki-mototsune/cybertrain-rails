@@ -16,7 +16,7 @@ browser ──> Rails (Puma) ──┬── Rails controllers
                            └── cybertrain routes ──HTTP──> app/ctrain binary (127.0.0.1:3100)
 ```
 
-Status: first version (0.1.0), not released to rubygems.org. Use it from
+Status: 0.2.0, not released to rubygems.org. Use it from
 GitHub: `gem "cybertrain-rails", github: "saeki-mototsune/cybertrain-rails"`.
 The design record is D118 in [CyberTrain's docs/design.md](https://github.com/saeki-mototsune/CyberTrain/blob/main/docs/design.md).
 
@@ -45,6 +45,21 @@ cd app/ctrain
 cybertrain generate scaffold article title:string body:text
 cybertrain db migrate
 ```
+
+Or from Rails, which also routes the new pages to cybertrain:
+
+```sh
+bin/rails generate cybertrain:scaffold article title:string body:text
+# runs `cybertrain generate scaffold article ...` in app/ctrain, then adds
+#   cybertrain "/articles"
+# to config/routes.rb for each `resources` route cybertrain added
+bin/rails ctrain:migrate
+```
+
+The arguments are cybertrain's (`cybertrain help` lists the field types);
+`--skip-route` leaves config/routes.rb alone. With a shared database the
+migration is cybertrain's: after `ctrain:migrate`, run
+`bin/rails db:schema:dump` so Rails' `db/schema.rb` has the table too.
 
 ## Routes
 
@@ -78,6 +93,51 @@ same paths (`resources :articles`). cybertrain has no mount point, so with
 `strip_prefix: true` the links it writes lack the prefix; use that for APIs,
 not for pages.
 
+## Signed-in users
+
+The cybertrain application has its own cookies and secrets, so it cannot
+read Rails' session. Two things let Rails' authentication reach it anyway.
+
+**Guard the routes in Rails.** A `cybertrain` route is a Rails route, so
+whatever guards routes guards it before the request is forwarded:
+
+```ruby
+# Devise
+authenticate :user, ->(user) { user.admin? } do
+  cybertrain "/admin/reports"
+end
+
+# Rails 8's authentication generator (a signed session_id cookie)
+constraints ->(request) { Session.exists?(id: request.cookie_jar.signed[:session_id]) } do
+  cybertrain "/dashboard"
+end
+```
+
+**Tell cybertrain who it is.** `config.cybertrain.forward_headers` adds
+headers Rails computes for each forwarded request:
+
+```ruby
+# config/initializers/cybertrain.rb
+Rails.application.config.cybertrain.forward_headers = {
+  # Rails 8's authentication generator
+  "X-User-Id" => ->(request) { Session.find_by(id: request.cookie_jar.signed[:session_id])&.user_id },
+  # Devise / Warden
+  "X-User-Email" => ->(request) { request.env["warden"]&.user&.email }
+}
+```
+
+```ruby
+# app/ctrain/app/controllers/reports_controller.rb
+user_id = request.header("x-user-id").to_s   # "" when Rails sent none
+```
+
+Each callable gets the `ActionDispatch::Request` and returns the value, or
+nil to send no such header. A header of one of these names that the
+browser sent is always dropped first, so the value cybertrain reads is
+Rails' own; that holds as long as nothing but Rails reaches the cybertrain
+port (it listens on 127.0.0.1 by default). A value with a line break is
+refused.
+
 ## Development
 
 `bin/rails server` is all there is to run. The first request to a
@@ -87,6 +147,27 @@ finishes) and the proxy waits for it, up to `boot_timeout`. The server is
 stopped when Rails exits. `rails console` and rake tasks never start it.
 If a cybertrain server is already listening on the port (you started it
 yourself to watch its output), that one is used.
+
+Rails' log shows each forwarded request after Rails' own `Started` line:
+
+```
+Started GET "/articles/1" for 127.0.0.1 at 2026-12-06 15:00:00 +0900
+  Proxied GET /articles/1 to cybertrain 127.0.0.1:3100 -> 200 OK in 4.2ms
+```
+
+The time is to the response's headers (the body streams afterwards). The
+line comes from the `request.cybertrain` notification (payload: `method`,
+`path`, `upstream_path`, `host`, `port`, `status`, and `exception` when it
+failed), which an APM or metrics subscriber can read as well;
+`start_server.cybertrain` (`command`, `dir`, `port`, `pid`) marks the
+server starting. Pass the request id along: the proxy sends Rails'
+`X-Request-Id` and cybertrain logs the same id.
+
+When the server cannot be reached, the proxy raises
+`Cybertrain::Rails::BadGateway` (502) or `Cybertrain::Rails::Unavailable`
+(503), so Rails treats it like a controller's error: the debug page in
+development, `public/502.html` / `public/503.html` in production (add them;
+Rails' default `public/` has neither), and your error reporter.
 
 ## Production
 
@@ -104,6 +185,21 @@ For example in a Procfile:
 web: bin/rails server
 ctrain: bin/rails ctrain:server
 ```
+
+Or let Puma run it, as Rails 8 runs Solid Queue inside Puma:
+
+```ruby
+# config/puma.rb (bin/rails generate cybertrain:install adds this line)
+plugin :cybertrain if ENV["CYBERTRAIN_IN_PUMA"]
+```
+
+With `CYBERTRAIN_IN_PUMA=1`, Puma's main process starts `bin/rails
+ctrain:server` once Puma has booted, starts it again when it exits (after
+1s, then 2s, 4s... up to 30s while it keeps failing), and stops it when
+Puma stops or restarts: one server for all of Puma's workers, and one
+process to deploy (a Kamal or Docker image whose command is
+`bin/thrust bin/rails server`). `cybertrain_command [...]` in
+config/puma.rb changes the command.
 
 `config.cybertrain.build_on_precompile = true` makes `assets:precompile`
 build the binary too (the machine that precompiles then needs Spinel).
@@ -191,13 +287,50 @@ Rails is simpler.
   cybertrain's own migrations only, so the tables Rails owns are missing
   there. Testing cybertrain code against them needs a change in
   CyberTrain (loading `db/schema.rb` into the test database); until then
-  test it through Rails' request tests against a running server.
+  test it through Rails (see "Testing through Rails").
 - Each process has its own connection pool. On SQLite both use WAL and
   wait on locks, as two Rails processes would; long write transactions on
   one side make the other wait.
 - Table names are shared: a cybertrain `generate authentication` would
   make `users` and `sessions` tables beside Rails' own. Use Rails' tables,
   or other names.
+
+## Testing through Rails
+
+Integration and system tests can go through cybertrain routes:
+
+```ruby
+# test/test_helper.rb
+require "cybertrain/rails/test_help"
+
+# test/integration/articles_test.rb
+class ArticlesTest < ActionDispatch::IntegrationTest
+  include Cybertrain::Rails::TestHelper
+
+  test "the list shows a fixture" do
+    get articles_path
+    assert_response :success
+    assert_match articles(:one).title, response.body
+  end
+end
+```
+
+The first such test starts the cybertrain application for the test
+process, as `bin/rails server` does in development (`cybertrain server`,
+with `CYBERTRAIN_ENV=test`), on a free port of its own, so a development
+server on 3100 is never the one answering (`CTRAIN_TEST_PORT` picks the
+port). With a shared database it uses Rails' test database (each parallel
+worker's own one); without one, `cybertrain db migrate` brings cybertrain's
+test database up to date first. The first run compiles the application,
+which can take minutes; the wait allows 10.
+
+cybertrain is another process with its own connection, so it sees only
+committed rows: including the module turns off transactional tests for
+that class. Fixtures are then loaded and committed before each test; rows a
+test creates stay, so clean them up or rely on fixtures.
+
+In Rails' test environment `ctrain:migrate` and the server run from
+source with `CYBERTRAIN_ENV=test`, as in development.
 
 ## Rake tasks
 
@@ -228,6 +361,7 @@ In `config/initializers/cybertrain.rb` or `config/application.rb`:
 | `config.cybertrain.build_on_precompile` | `false` | `assets:precompile` runs `ctrain:build` |
 | `config.cybertrain.database` | `nil` | a database of database.yml cybertrain uses too (`:primary`; `true` is `:primary`) |
 | `config.cybertrain.schema_after_migrate` | `true` | with a shared database, `db:migrate` and `db:rollback` run `ctrain:schema` in development |
+| `config.cybertrain.forward_headers` | `{}` | headers Rails computes for each forwarded request (see "Signed-in users") |
 
 ## What the proxy does
 
@@ -239,15 +373,17 @@ In `config/initializers/cybertrain.rb` or `config/application.rb`:
   `Set-Cookie` included, and streams it chunk by chunk, so Server-Sent
   Events and Turbo Streams over SSE work.
 - Answers 502 when nothing listens on the port, 503 when a server it started
-  does not answer within `boot_timeout`.
+  does not answer within `boot_timeout` (inside Rails, by raising
+  `BadGateway` or `Unavailable`; see "Development").
 - Keeps Zeitwerk out of `app/ctrain`: its Ruby is cybertrain's, not Rails'.
 
 ## Not in this version
 
 - WebSocket (the proxy does not hijack the connection); use SSE, or route
   `/cable`-style paths to the cybertrain port in your front proxy.
-- Sharing the Rails session or the signed-in user with cybertrain: the two
-  applications have their own cookies and secrets.
+- Sharing the Rails session itself: the two applications have their own
+  cookies and secrets. Rails can guard the routes and pass the signed-in
+  user along in headers ("Signed-in users").
 - Several cybertrain applications in one Rails application.
 
 ## Tests
@@ -257,6 +393,6 @@ bundle install
 bundle exec rake test
 ```
 
-They need `railties`, `actionpack`, `activerecord`, `sqlite3`, `rack` and
-`webrick`, and use a stand-in server and a stand-in `cybertrain` command, not
-Spinel.
+They need `railties`, `actionpack`, `activerecord`, `sqlite3`, `rack`,
+`webrick` and `puma`, and use a stand-in server and a stand-in `cybertrain`
+command, not Spinel.

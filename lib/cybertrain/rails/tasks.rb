@@ -17,7 +17,7 @@ module Cybertrain
       def server
         require_root
         command = config.server_command
-        if !config.development? && !config.command && !File.executable?(command.first)
+        if !config.local? && !config.command && !File.executable?(command.first)
           abort "#{command.first} is missing: run bin/rails ctrain:build first"
         end
         dir = config.server_dir
@@ -31,8 +31,8 @@ module Cybertrain
       end
 
       def migrate
-        if config.development? || !File.executable?(config.binary_path.to_s)
-          run([config.cli, "db", "migrate"], env: database_env)
+        if config.local? || !File.executable?(config.binary_path.to_s)
+          run([config.cli, "db", "migrate"], env: cli_env)
         else
           run([config.binary_path.to_s, "migrate"], env: config.server_env, dir: config.server_dir)
         end
@@ -46,7 +46,7 @@ module Cybertrain
           abort "[cybertrain] ctrain:schema needs a shared database: set config.cybertrain.database = :primary"
         end
 
-        run([config.cli, "db", "schema"], env: database_env)
+        run([config.cli, "db", "schema"], env: cli_env)
       end
 
       # After Rails' db:migrate or db:rollback, in development with a shared
@@ -61,6 +61,12 @@ module Cybertrain
 
       def database_env
         config.database_env
+      rescue Error => e
+        abort "[cybertrain] #{e.message}"
+      end
+
+      def cli_env
+        config.cli_env
       rescue Error => e
         abort "[cybertrain] #{e.message}"
       end

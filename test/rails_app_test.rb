@@ -12,7 +12,7 @@ class RailsAppTest < Minitest::Test
     @dir = Dir.mktmpdir
     @log = File.join(@dir, "cli.log")
     @cli = File.join(@dir, "fake-cybertrain")
-    File.write(@cli, "#!/bin/sh\necho \"$(pwd) $*${CYBERTRAIN_DATABASE:+ db=$CYBERTRAIN_DATABASE}\" >> #{@log}\n")
+    File.write(@cli, "#!/bin/sh\necho \"$(pwd) $*${CYBERTRAIN_DATABASE:+ db=$CYBERTRAIN_DATABASE}${CYBERTRAIN_ENV:+ env=$CYBERTRAIN_ENV}\" >> #{@log}\n")
     File.chmod(0o755, @cli)
     @upstream = CybertrainRailsTest::Upstream.new
   end
@@ -137,5 +137,149 @@ class RailsAppTest < Minitest::Test
       end
     RUBY
     assert_match(/database.yml has no database of that name for development/, out)
+  end
+
+  def test_an_unreachable_server_is_a_rails_error
+    out = run_in_app(<<~RUBY, "CTRAIN_PORT" => CybertrainRailsTest.free_port.to_s)
+      require "./config/application"
+      log = StringIO.new
+      Rails.application.config.logger = Logger.new(log)
+      Rails.application.config.action_dispatch.show_exceptions = :rescuable
+      Rails.application.initialize!
+      require "rack/mock"
+      response = Rack::MockRequest.new(Rails.application).get("/ctrain/x", "HTTP_HOST" => "rails.example")
+      puts response.status
+      puts log.string
+    RUBY
+    assert_equal "502", out.lines.first.chomp
+    assert_match(/Proxied GET \/ctrain\/x to cybertrain 127\.0\.0\.1:\d+ -> Cybertrain::Rails::BadGateway in/, out)
+  end
+
+  def test_proxied_requests_are_logged
+    out = run_in_app(<<~RUBY)
+      require "./config/application"
+      log = StringIO.new
+      Rails.application.config.logger = Logger.new(log)
+      Rails.application.initialize!
+      require "rack/mock"
+      Rack::MockRequest.new(Rails.application).get("/ctrain/articles?page=2", "HTTP_HOST" => "rails.example")
+      puts log.string
+    RUBY
+    assert_match(%r{Proxied GET /ctrain/articles\?page=2 to cybertrain 127\.0\.0\.1:#{@upstream.port} -> 200 OK in [\d.]+ms}, out)
+  end
+
+  def test_forward_headers_carry_what_rails_knows
+    out = run_in_app(<<~RUBY)
+      require "./config/application"
+      Rails.application.config.cybertrain.forward_headers = {
+        "X-User-Id" => ->(request) { request.cookie_jar.signed[:user_id] },
+        "X-Admin" => ->(request) { nil }
+      }
+      Rails.application.initialize!
+      require "rack/mock"
+      jar = ActionDispatch::Request.new(Rails.application.env_config.merge(Rack::MockRequest.env_for("/"))).cookie_jar
+      jar.signed[:user_id] = 42
+      cookie = "user_id=\#{Rack::Utils.escape(jar[:user_id])}"
+      response = Rack::MockRequest.new(Rails.application).get("/ctrain/me", "HTTP_HOST" => "rails.example",
+        "HTTP_COOKIE" => cookie, "HTTP_X_USER_ID" => "1", "HTTP_X_ADMIN" => "yes")
+      puts response.body
+    RUBY
+    seen = JSON.parse(out.lines.last)
+    assert_equal "42", seen["headers"]["x-user-id"]
+    assert_nil seen["headers"]["x-admin"]
+  end
+
+  def test_test_environment_runs_cybertrain_from_source_in_its_test_environment
+    out = run_in_app(<<~RUBY, "RAILS_ENV" => "test")
+      require "./config/application"
+      require "rake"
+      Rails.application.initialize!
+      Rails.application.load_tasks
+      config = Cybertrain::Rails.config
+      p config.server_command
+      p config.server_env["CYBERTRAIN_ENV"]
+      Rake::Task["ctrain:migrate"].invoke
+    RUBY
+    lines = out.lines.map(&:chomp)
+    assert_equal [ENV.fetch("FAKE_CLI", @cli), "server", @upstream.port.to_s].inspect, lines[0]
+    assert_equal '"test"', lines[1]
+    ctrain = File.realpath(File.join(APP, "app/ctrain"))
+    assert_equal ["#{ctrain} db migrate env=test"], File.readlines(@log, chomp: true)
+  end
+
+  def test_test_helper_starts_a_test_server_on_a_port_of_its_own
+    server = File.join(@dir, "fake_server.rb")
+    File.write(server, <<~RUBY)
+      require "socket"
+      listener = TCPServer.new("127.0.0.1", Integer(ENV.fetch("PORT")))
+      loop do
+        client = listener.accept
+        while (line = client.gets) && line != "\\r\\n"; end
+        body = [ENV["PORT"], ENV["CYBERTRAIN_ENV"]].join(",")
+        client.write("HTTP/1.1 200 OK\\r\\ncontent-length: \#{body.bytesize}\\r\\nconnection: close\\r\\n\\r\\n\#{body}")
+        client.close
+      end
+    RUBY
+    out = run_in_app(<<~RUBY, "RAILS_ENV" => "test", "FAKE_SERVER" => server)
+      require "./config/application"
+      Rails.application.config.cybertrain.command = [RbConfig.ruby, ENV["FAKE_SERVER"]]
+      Rails.application.initialize!
+      require "rails/test_help"
+      require "cybertrain/rails/test_help"
+      class FlowTest < ActionDispatch::IntegrationTest
+        include Cybertrain::Rails::TestHelper
+      end
+      p FlowTest.use_transactional_tests
+      Cybertrain::Rails::TestHelper.start_server
+      require "rack/mock"
+      response = Rack::MockRequest.new(Rails.application).get("/ctrain/x", "HTTP_HOST" => "rails.example")
+      puts response.status
+      puts response.body
+      puts Cybertrain::Rails.config.port
+      Minitest::Runnable.runnables.clear
+    RUBY
+    lines = out.lines.map(&:chomp)
+    assert_equal "false", lines[0]
+    assert_equal "200", lines[1]
+    port = lines[3]
+    refute_equal @upstream.port.to_s, port
+    assert_equal "#{port},test", lines[2]
+    # Without a shared database, cybertrain's own test database is migrated first.
+    assert_equal ["#{File.realpath(File.join(APP, "app/ctrain"))} db migrate env=test"], File.readlines(@log, chomp: true)
+  end
+
+  def test_scaffold_generator_routes_the_new_resources_to_cybertrain
+    dest = File.join(@dir, "app")
+    FileUtils.mkdir_p(File.join(dest, "config"))
+    File.write(File.join(dest, "config/routes.rb"), "Rails.application.routes.draw do\nend\n")
+    File.write(@cli, "#!/bin/sh\necho \"$(pwd) $*\" >> #{@log}\necho '      create  app/models/article.rb'\necho '         route  resources :articles'\n")
+    run_in_app(<<~RUBY, "DEST" => dest)
+      require "./config/application"
+      Rails.application.initialize!
+      require "rails/generators"
+      Rails::Generators.invoke("cybertrain:scaffold", %w[article title:string --quiet], destination_root: ENV["DEST"])
+      Rails::Generators.invoke("cybertrain:scaffold", %w[article title:string --quiet], destination_root: ENV["DEST"])
+    RUBY
+    routes = File.read(File.join(dest, "config/routes.rb"))
+    assert_equal 1, routes.scan('cybertrain "/articles"').size, routes
+    ctrain = File.realpath(File.join(APP, "app/ctrain"))
+    assert_equal ["#{ctrain} generate scaffold article title:string"] * 2, File.readlines(@log, chomp: true)
+  end
+
+  def test_install_generator_adds_the_puma_plugin_line
+    dest = File.join(@dir, "app")
+    FileUtils.mkdir_p(File.join(dest, "config"))
+    File.write(File.join(dest, "config/routes.rb"), "Rails.application.routes.draw do\nend\n")
+    File.write(File.join(dest, "config/puma.rb"), "port ENV.fetch(\"PORT\", 3000)\n")
+    run_in_app(<<~RUBY, "DEST" => dest)
+      require "./config/application"
+      Rails.application.initialize!
+      require "rails/generators"
+      2.times do
+        Rails::Generators.invoke("cybertrain:install", %w[--skip-new --skip-database --quiet], destination_root: ENV["DEST"])
+      end
+    RUBY
+    puma = File.read(File.join(dest, "config/puma.rb"))
+    assert_equal 1, puma.scan('plugin :cybertrain if ENV["CYBERTRAIN_IN_PUMA"]').size, puma
   end
 end

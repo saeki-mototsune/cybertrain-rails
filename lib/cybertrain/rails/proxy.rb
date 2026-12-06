@@ -1,5 +1,6 @@
 require "net/http"
 require "rack"
+require "active_support/notifications"
 
 module Cybertrain
   module Rails
@@ -11,6 +12,14 @@ module Cybertrain
     # routes that lead to them. `strip_prefix:` removes a leading prefix
     # first; cybertrain has no mount point, so the links it writes then lack
     # the prefix (use it for APIs, not pages).
+    #
+    # Each request is instrumented as request.cybertrain (see
+    # LogSubscriber). When the server cannot be reached, inside a Rails
+    # application the proxy raises BadGateway (502) or Unavailable (503),
+    # so Rails shows them as it shows a controller's errors: the debug page
+    # in development, public/502.html or public/503.html in production, and
+    # error reporters (config.action_dispatch.rescue_responses maps them).
+    # Outside one (a bare Rack stack) it answers a plain-text 502 or 503.
     class Proxy
       # Hop-by-hop headers (RFC 9110 7.6.1), never forwarded either way.
       HOP_BY_HOP = %w[
@@ -40,13 +49,26 @@ module Cybertrain
         request_class = METHODS[env["REQUEST_METHOD"]]
         return error(405, "cybertrain-rails does not forward #{env["REQUEST_METHOD"]}") unless request_class
 
-        begin
-          @supervisor&.ensure_running
-        rescue Error => e
-          return error(503, e.message)
-        end
+        payload = {
+          method: env["REQUEST_METHOD"], path: env["PATH_INFO"].to_s, upstream_path: upstream_path(env),
+          host: @config.host, port: @config.port, status: nil
+        }
+        ActiveSupport::Notifications.instrument("request.cybertrain", payload) do
+          response = begin
+            @supervisor&.ensure_running
+            forward(env, request_class)
+          rescue Unavailable, BadGateway => e
+            raise if raise_errors?(env)
 
-        forward(env, request_class)
+            error(e.is_a?(Unavailable) ? 503 : 502, e.message)
+          rescue Error => e
+            raise if raise_errors?(env)
+
+            error(503, e.message)
+          end
+          payload[:status] = response[0]
+          response
+        end
       end
 
       # The path the cybertrain server receives, with the query string.
@@ -86,10 +108,41 @@ module Cybertrain
         end
         request_id = env["action_dispatch.request_id"]
         headers["x-request-id"] ||= request_id if present?(request_id)
+        add_forward_headers(headers, env)
         headers
       end
 
       private
+
+      # config.forward_headers: the browser's own headers of those names are
+      # dropped, then each callable's value is set.
+      def add_forward_headers(headers, env)
+        computed = @config.forward_headers
+        return if computed.nil? || computed.empty?
+
+        request = rails_request(env)
+        computed.each do |name, callable|
+          key = name.to_s.downcase
+          headers.delete(key)
+          value = callable.respond_to?(:call) ? callable.call(request) : callable
+          next if value.nil?
+
+          text = value.to_s
+          if text.match?(/[\r\n\0]/)
+            raise Error, "config.cybertrain.forward_headers[#{name.to_s.inspect}] returned a value with a line break"
+          end
+
+          headers[key] = text
+        end
+      end
+
+      def rails_request(env)
+        if defined?(::ActionDispatch::Request)
+          ::ActionDispatch::Request.new(env)
+        else
+          ::Rack::Request.new(env)
+        end
+      end
 
       def forward(env, request_class)
         headers = upstream_headers(env)
@@ -110,10 +163,17 @@ module Cybertrain
           [value.code.to_i, response_headers(value), Body.new(queue, thread)]
         when :error
           thread.join
-          error(502, "cybertrain is not answering on #{@config.host}:#{@config.port}: #{value.class}: #{value.message}")
+          raise BadGateway, "cybertrain is not answering on #{@config.host}:#{@config.port}: " \
+                            "#{value.class}: #{value.message}"
         else
-          error(502, "cybertrain closed the connection without a response")
+          raise BadGateway, "cybertrain closed the connection without a response"
         end
+      end
+
+      # Inside a Rails application, whose ShowExceptions middleware renders
+      # (or, with show_exceptions = :none, re-raises) what the proxy raises.
+      def raise_errors?(env)
+        env.key?("action_dispatch.show_exceptions")
       end
 
       def run_upstream(request, queue)

@@ -1,4 +1,5 @@
 require "socket"
+require "active_support/notifications"
 
 module Cybertrain
   module Rails
@@ -58,11 +59,15 @@ module Cybertrain
         raise Error, "#{root} is missing: create it with `bin/rails generate cybertrain:install`" unless root.directory?
 
         command = @config.server_command
-        log("starting #{command.join(" ")} in #{@config.server_dir} (port #{@config.port})")
-        # A process group of its own, so stop reaches what it starts (the
-        # development server runs the preview and the compiled binary as
-        # children).
-        @pid = Process.spawn(@config.server_env, *command, chdir: @config.server_dir.to_s, pgroup: true)
+        dir = @config.server_dir
+        payload = { command: command, dir: dir.to_s, port: @config.port, pid: nil }
+        ActiveSupport::Notifications.instrument("start_server.cybertrain", payload) do
+          # A process group of its own, so stop reaches what it starts (the
+          # development server runs the preview and the compiled binary as
+          # children).
+          @pid = Process.spawn(@config.server_env, *command, chdir: dir.to_s, pgroup: true)
+          payload[:pid] = @pid
+        end
         install_at_exit
         @pid
       end
@@ -114,14 +119,6 @@ module Cybertrain
         @at_exit = true
         owner = Process.pid
         at_exit { stop if Process.pid == owner }
-      end
-
-      def log(message)
-        if @logger
-          @logger.info("[cybertrain] #{message}")
-        else
-          warn "[cybertrain] #{message}"
-        end
       end
 
       def monotonic

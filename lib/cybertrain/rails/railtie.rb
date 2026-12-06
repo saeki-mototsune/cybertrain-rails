@@ -5,6 +5,15 @@ module Cybertrain
     class Railtie < ::Rails::Railtie
       config.cybertrain = Cybertrain::Rails.config
 
+      # The proxy raises these when the server cannot be reached: Rails
+      # renders them with the right status, as it does a controller's
+      # ActiveRecord::RecordNotFound.
+      config.action_dispatch.rescue_responses.merge!(
+        "Cybertrain::Rails::BadGateway" => :bad_gateway,
+        "Cybertrain::Rails::Unavailable" => :service_unavailable,
+        "Cybertrain::Rails::Error" => :service_unavailable
+      )
+
       # app/ctrain sits under app/, whose subdirectories Rails autoloads and
       # eager loads; its Ruby is cybertrain's (Spinel's subset, its own
       # constants), never Rails'. Keep Zeitwerk out of it.
@@ -32,6 +41,7 @@ module Cybertrain
 
       generators do
         require "generators/cybertrain/install/install_generator"
+        require "generators/cybertrain/scaffold/scaffold_generator"
       end
     end
   end

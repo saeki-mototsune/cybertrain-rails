@@ -21,7 +21,7 @@ module Cybertrain
       attr_accessor :spawn
       # The command that starts the server, as an Array, or nil for the
       # default: `cybertrain server PORT` in development (the CRuby preview,
-      # then the compiled binary), `dist/NAME server` elsewhere.
+      # then the compiled binary) and test, `dist/NAME server` elsewhere.
       attr_accessor :command
       # The `cybertrain` executable the rake tasks and the default
       # development command run.
@@ -53,6 +53,14 @@ module Cybertrain
       # and db:rollback in development, so app/ctrain/db/schema.rb (which
       # cybertrain makes its models from) follows Rails' migrations.
       attr_accessor :schema_after_migrate
+      # Request headers Rails computes for each forwarded request:
+      # {"X-User-Id" => ->(request) { ... }}. Each callable gets the
+      # ActionDispatch::Request and returns the value, or nil to send no
+      # such header. A header of one of these names that the browser sent is
+      # always dropped, so the cybertrain application can trust what it
+      # reads (request.header("x-user-id")) as long as only this proxy
+      # reaches its port.
+      attr_accessor :forward_headers
 
       def initialize
         @root = "app/ctrain"
@@ -70,6 +78,7 @@ module Cybertrain
         @build_on_precompile = false
         @database = nil
         @schema_after_migrate = true
+        @forward_headers = {}
       end
 
       # The application directory as an absolute Pathname.
@@ -106,6 +115,17 @@ module Cybertrain
         rails_env == "development"
       end
 
+      def test?
+        rails_env == "test"
+      end
+
+      # Development and test run the application from source
+      # (`cybertrain server`, `cybertrain db migrate`); other environments
+      # run the built binary.
+      def local?
+        development? || test?
+      end
+
       def spawn?
         spawn.nil? ? development? : spawn
       end
@@ -114,7 +134,7 @@ module Cybertrain
       # root_path.
       def server_command
         return Array(command) if command
-        return [cli, "server", port.to_s] if development?
+        return [cli, "server", port.to_s] if local?
 
         [binary_path.to_s, "server"]
       end
@@ -123,7 +143,7 @@ module Cybertrain
       # development, dist/ for the built binary (it finds public/, storage/
       # and tmp/ beside it, as `cd dist && ./NAME` does).
       def server_dir
-        return root_path if command || development?
+        return root_path if command || local?
 
         root_path.join("dist")
       end
@@ -138,7 +158,16 @@ module Cybertrain
         }
         hosts = resolved_allowed_hosts
         result["CYBERTRAIN_ALLOWED_HOSTS"] = hosts.join(",") unless hosts.empty?
-        result.merge(database_env).merge(env.to_h { |k, v| [k.to_s, v.to_s] })
+        result.merge(cli_env).merge(env.to_h { |k, v| [k.to_s, v.to_s] })
+      end
+
+      # The environment of the cybertrain CLI (and the server): the shared
+      # database, and CYBERTRAIN_ENV=test in Rails' test environment, so
+      # cybertrain uses its test database and settings there too.
+      def cli_env
+        result = database_env
+        result = result.merge("CYBERTRAIN_ENV" => "test") if test?
+        result
       end
 
       # The name of the shared database in database.yml, or nil.
