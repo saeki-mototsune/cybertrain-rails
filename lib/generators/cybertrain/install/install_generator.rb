@@ -51,6 +51,21 @@ module Cybertrain
         RUBY
       end
 
+      # Rails 8's config/puma.rb runs Solid Queue in Puma behind
+      # SOLID_QUEUE_IN_PUMA; the cybertrain server gets the same switch.
+      def add_puma_plugin
+        puma = File.join(destination_root, "config/puma.rb")
+        return unless File.file?(puma)
+        return if File.read(puma).include?("plugin :cybertrain")
+
+        append_to_file "config/puma.rb", <<~RUBY
+
+          # Run the cybertrain server (app/ctrain's built binary) beside Puma: started after
+          # boot, restarted if it exits, stopped with Puma. See cybertrain-rails' README.
+          plugin :cybertrain if ENV["CYBERTRAIN_IN_PUMA"]
+        RUBY
+      end
+
       def show_next_steps
         say <<~TEXT
 
@@ -61,12 +76,16 @@ module Cybertrain
             2. bin/rails server: the first request to that path starts
                `cybertrain server #{Cybertrain::Rails.config.port}` in app/ctrain.
             3. For production: bin/rails ctrain:build, then run bin/rails ctrain:server
-               beside the Rails server (Procfile, systemd, Kamal accessory...).
+               beside the Rails server (Procfile, systemd, Kamal accessory...), or set
+               CYBERTRAIN_IN_PUMA=1 and let Puma run it (config/puma.rb).
+            4. Tests: require "cybertrain/rails/test_help" in test/test_helper.rb and
+               include Cybertrain::Rails::TestHelper in the integration tests that reach
+               cybertrain routes.
         TEXT
         return unless shared_database
 
         say <<~TEXT
-            4. cybertrain shares Rails' primary database. Write migrations in Rails, then
+            5. cybertrain shares Rails' primary database. Write migrations in Rails, then
                bin/rails db:migrate (or bin/rails ctrain:schema): app/ctrain/db/schema.rb
                follows, and cybertrain makes its models from it.
         TEXT
