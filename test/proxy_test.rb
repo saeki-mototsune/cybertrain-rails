@@ -133,6 +133,36 @@ class ProxyTest < Minitest::Test
     assert_equal 503, response[0]
   end
 
+  def test_on_unreachable_answers_for_a_server_that_is_down
+    config = CybertrainRailsTest.config_for(CybertrainRailsTest.free_port)
+    seen = []
+    config.on_unreachable = lambda do |env, error|
+      seen << [env["PATH_INFO"], error.class]
+      [503, { "content-type" => "application/json" }, ['{"error":"unavailable"}']]
+    end
+    proxy = Cybertrain::Rails::Proxy.new(config: config)
+    # Inside Rails too, where the error would otherwise be raised.
+    env = Rack::MockRequest.env_for("http://rails.example/x").merge("action_dispatch.show_exceptions" => :all)
+    response = proxy.call(env)
+    assert_equal 503, response[0]
+    assert_equal '{"error":"unavailable"}', CybertrainRailsTest.body_of(response)
+    assert_equal [["/x", Cybertrain::Rails::BadGateway]], seen
+  end
+
+  def test_on_unreachable_returning_nil_leaves_the_error_to_rails
+    config = CybertrainRailsTest.config_for(CybertrainRailsTest.free_port)
+    config.on_unreachable = ->(_env, _error) { nil }
+    proxy = Cybertrain::Rails::Proxy.new(config: config)
+    assert_equal 502, proxy.call(Rack::MockRequest.env_for("http://rails.example/x"))[0]
+    env = Rack::MockRequest.env_for("http://rails.example/x").merge("action_dispatch.show_exceptions" => :all)
+    assert_raises(Cybertrain::Rails::BadGateway) { proxy.call(env) }
+  end
+
+  def test_on_unreachable_is_not_asked_about_a_response_the_server_gave
+    @config.on_unreachable = ->(_env, _error) { flunk "the server answered" }
+    assert_equal 200, call("/x")[0]
+  end
+
   def test_forward_headers_replace_what_the_browser_sent
     @config.forward_headers = {
       "X-User-Id" => ->(request) { request.cookies["uid"] },

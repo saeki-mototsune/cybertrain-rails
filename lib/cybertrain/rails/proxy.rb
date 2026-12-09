@@ -20,6 +20,8 @@ module Cybertrain
     # in development, public/502.html or public/503.html in production, and
     # error reporters (config.action_dispatch.rescue_responses maps them).
     # Outside one (a bare Rack stack) it answers a plain-text 502 or 503.
+    # config.on_unreachable answers in their place (an API's own JSON
+    # error, or X-Cascade: pass to let the next Rails route answer).
     class Proxy
       # Hop-by-hop headers (RFC 9110 7.6.1), never forwarded either way.
       HOP_BY_HOP = %w[
@@ -57,14 +59,12 @@ module Cybertrain
           response = begin
             @supervisor&.ensure_running
             forward(env, request_class)
-          rescue Unavailable, BadGateway => e
-            raise if raise_errors?(env)
-
-            error(e.is_a?(Unavailable) ? 503 : 502, e.message)
           rescue Error => e
+            handled = unreachable_response(env, e, payload)
+            next handled if handled
             raise if raise_errors?(env)
 
-            error(503, e.message)
+            error(e.is_a?(BadGateway) ? 502 : 503, e.message)
           end
           payload[:status] = response[0]
           response
@@ -176,6 +176,22 @@ module Cybertrain
         else
           raise BadGateway, "cybertrain closed the connection without a response"
         end
+      end
+
+      # config.on_unreachable's answer to a request the server did not
+      # take, or nil without one (or when it returns nil). The event then
+      # carries the error as Rails' instrumenter would have recorded a
+      # raised one, and no status: the log line names the error.
+      def unreachable_response(env, error, payload)
+        handler = @config.on_unreachable
+        return nil unless handler
+
+        response = handler.call(env, error)
+        return nil unless response
+
+        payload[:exception] = [error.class.name, error.message]
+        payload[:exception_object] = error
+        response
       end
 
       # Inside a Rails application, whose ShowExceptions middleware renders

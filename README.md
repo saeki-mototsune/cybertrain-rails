@@ -169,6 +169,40 @@ When the server cannot be reached, the proxy raises
 development, `public/502.html` / `public/503.html` in production (add them;
 Rails' default `public/` has neither), and your error reporter.
 
+`config.cybertrain.on_unreachable` answers in the error's place: a callable
+given the Rack env and the error, returning a Rack response (or nil to let
+the error be raised after all). An API can answer in its own error format:
+
+```ruby
+config.cybertrain.on_unreachable = lambda do |env, error|
+  Rails.error.report(error, handled: true)
+  [503, { "content-type" => "application/json" }, [{ error: "unavailable" }.to_json]]
+end
+```
+
+and while a Rails controller for the same path still exists (a route being
+moved to cybertrain), the request can go on to it: a response with
+`"x-cascade" => "pass"` makes Rails' router try the routes drawn after the
+cybertrain one.
+
+```ruby
+# config/routes.rb
+cybertrain { get "/api/news" }          # cybertrain answers...
+get "/api/news", to: "news#index"       # ...Rails does while it is down
+
+# config/initializers/cybertrain.rb
+config.cybertrain.on_unreachable = lambda do |env, error|
+  Rails.logger.warn("cybertrain is down, Rails answers #{env["PATH_INFO"]}: #{error.message}")
+  [404, { "x-cascade" => "pass" }, []]
+end
+```
+
+With no later route for the path, a passed request is Rails' 404. The
+callable is asked only before any of the response has arrived (nothing
+listening, a closed connection, a timeout waiting for the headers), never
+for a response the server gave, whatever its status; the request's log line
+and `request.cybertrain` event name the error either way.
+
 ## Production
 
 Build the binary, then run it as a process of its own beside Rails:
@@ -206,7 +240,16 @@ build the binary too (the machine that precompiles then needs Spinel).
 The binary reads its own settings from the environment
 (`CYBERTRAIN_SECRET_KEY_BASE` and the rest, see cybertrain's configuration
 guide); `config.cybertrain.env` adds variables to what `ctrain:server` and a
-development server get.
+development server get. A value that responds to `call` is computed when
+the server's environment is built, with the application booted, so the
+binary's secret can come from Rails' own instead of a second secret to
+deploy:
+
+```ruby
+config.cybertrain.env["CYBERTRAIN_SECRET_KEY_BASE"] = lambda do
+  Rails.application.key_generator.generate_key("cybertrain secret_key_base", 32).unpack1("H*")
+end
+```
 
 ## Sharing Rails' database
 
@@ -354,7 +397,7 @@ In `config/initializers/cybertrain.rb` or `config/application.rb`:
 | `config.cybertrain.spawn` | development only | start the server on the first request that needs it |
 | `config.cybertrain.command` | see Rake tasks | the server command, as an Array |
 | `config.cybertrain.cli` | `CTRAIN_CLI`, else `"cybertrain"` | the cybertrain executable |
-| `config.cybertrain.env` | `{}` | extra environment for the server |
+| `config.cybertrain.env` | `{}` | extra environment for the server; a callable value is called when the server starts |
 | `config.cybertrain.allowed_hosts` | the plain names in `config.hosts` | passed as `CYBERTRAIN_ALLOWED_HOSTS` |
 | `config.cybertrain.preserve_host` | `true` | send the browser's `Host` upstream (else `host:port`) |
 | `config.cybertrain.open_timeout` / `read_timeout` / `boot_timeout` | `5` / `60` / `120` | seconds |
@@ -362,6 +405,7 @@ In `config/initializers/cybertrain.rb` or `config/application.rb`:
 | `config.cybertrain.database` | `nil` | a database of database.yml cybertrain uses too (`:primary`; `true` is `:primary`) |
 | `config.cybertrain.schema_after_migrate` | `true` | with a shared database, `db:migrate` and `db:rollback` run `ctrain:schema` in development |
 | `config.cybertrain.forward_headers` | `{}` | headers Rails computes for each forwarded request (see "Signed-in users") |
+| `config.cybertrain.on_unreachable` | `nil` | answers a request the server did not take, in place of the 502/503 error (see "Development") |
 
 ## What the proxy does
 
@@ -374,7 +418,8 @@ In `config/initializers/cybertrain.rb` or `config/application.rb`:
   Events and Turbo Streams over SSE work.
 - Answers 502 when nothing listens on the port, 503 when a server it started
   does not answer within `boot_timeout` (inside Rails, by raising
-  `BadGateway` or `Unavailable`; see "Development").
+  `BadGateway` or `Unavailable`; see "Development"), or what
+  `config.cybertrain.on_unreachable` returns.
 - Keeps Zeitwerk out of `app/ctrain`: its Ruby is cybertrain's, not Rails'.
 
 ## Not in this version

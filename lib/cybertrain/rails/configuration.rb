@@ -26,7 +26,11 @@ module Cybertrain
       # The `cybertrain` executable the rake tasks and the default
       # development command run.
       attr_accessor :cli
-      # Extra environment variables for a server this gem starts.
+      # Extra environment variables for a server this gem starts. A value
+      # that responds to call is called when the server's environment is
+      # built (ctrain:server, or the first request that starts a server),
+      # not when the initializer runs: for a value that needs the booted
+      # application, such as a secret derived from Rails' own.
       attr_accessor :env
       # Host names the server accepts besides localhost (cybertrain's
       # CYBERTRAIN_ALLOWED_HOSTS). nil: the plain host names in
@@ -61,6 +65,17 @@ module Cybertrain
       # reads (request.header("x-user-id")) as long as only this proxy
       # reaches its port.
       attr_accessor :forward_headers
+      # What answers a request the cybertrain server did not take (nothing
+      # listens on its port, it closed the connection or timed out before
+      # the response's headers, or a server this gem started did not come
+      # up): a callable given the Rack env and the error (BadGateway,
+      # Unavailable or another Cybertrain::Rails::Error), returning a Rack
+      # response. nil (the default), or a callable that returns nil, leaves
+      # it to Rails: the proxy raises the error. A response whose headers
+      # carry "x-cascade" => "pass" makes Rails' router try the routes drawn
+      # after the cybertrain one, so a Rails controller kept for the same
+      # path answers while the server is down.
+      attr_accessor :on_unreachable
 
       def initialize
         @root = "app/ctrain"
@@ -79,6 +94,7 @@ module Cybertrain
         @database = nil
         @schema_after_migrate = true
         @forward_headers = {}
+        @on_unreachable = nil
       end
 
       # The application directory as an absolute Pathname.
@@ -158,7 +174,7 @@ module Cybertrain
         }
         hosts = resolved_allowed_hosts
         result["CYBERTRAIN_ALLOWED_HOSTS"] = hosts.join(",") unless hosts.empty?
-        result.merge(cli_env).merge(env.to_h { |k, v| [k.to_s, v.to_s] })
+        result.merge(cli_env).merge(env.to_h { |k, v| [k.to_s, (v.respond_to?(:call) ? v.call : v).to_s] })
       end
 
       # The environment of the cybertrain CLI (and the server): the shared
