@@ -187,11 +187,15 @@ module Cybertrain
         return nil unless handler
 
         # The request's body may have been read for the server (all of it
-        # when it came without a Content-Length): back to its start, for a
-        # handler that reads it or passes the request on to a Rails route.
+        # when it came without a Content-Length): back to its start for a
+        # handler that reads it, and again after the handler for a Rails
+        # route it passes the request on to. An input that cannot rewind
+        # (Rack 3 allows one; Puma's and Rails' can) stays where it was
+        # read to: the proxy keeps no copy of a body it streams.
         input = env["rack.input"]
         input.rewind if input.respond_to?(:rewind)
         response = handler.call(env, error)
+        input.rewind if input.respond_to?(:rewind)
         return nil unless response
 
         payload[:exception] = [error.class.name, error.message]

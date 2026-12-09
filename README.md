@@ -203,8 +203,11 @@ callable is asked only before any of the response has arrived (nothing
 listening, a closed connection, a timeout waiting for the headers), never
 for a response the server gave, whatever its status; the request's log line
 and `request.cybertrain` event name the error either way. The request's
-body is rewound first, so the callable, or the Rails controller the request
-is passed to, reads it from the start.
+body is rewound before the callable and again after it, so the callable and
+the Rails controller the request is passed to each read it from the start.
+That needs an input that can rewind, which Puma's and Rails' are; the proxy
+keeps no copy of a body it streams, so an input that cannot (Rack 3 allows
+one) is left where the failed request read it to.
 
 **Pass only requests that are safe to answer twice.** "Did not take" is what
 the proxy saw, not what the server did: when the wait for the headers times

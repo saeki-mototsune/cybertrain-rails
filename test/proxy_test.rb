@@ -177,8 +177,30 @@ class ProxyTest < Minitest::Test
       env.delete("CONTENT_LENGTH") unless with_length
       assert_equal 404, Cybertrain::Rails::Proxy.new(config: config).call(env)[0]
       assert_equal bytes, seen, "with_length: #{with_length}"
-      assert_equal bytes, env["rack.input"].tap(&:rewind).read
+      # The handler read it to its end; the next route reads it from the start.
+      assert_equal bytes, env["rack.input"].read, "with_length: #{with_length}"
     end
+  end
+
+  # Rack 3 allows an input without rewind. The proxy keeps no copy of a
+  # body it streams, so such a body is not replayed: the handler is still
+  # asked, and reads whatever the failed request left.
+  def test_on_unreachable_with_an_input_that_cannot_rewind
+    input = Class.new do
+      def initialize(bytes) = @io = StringIO.new(bytes)
+      def read(*args) = @io.read(*args)
+    end.new("a=1")
+    config = CybertrainRailsTest.config_for(CybertrainRailsTest.free_port)
+    seen = nil
+    config.on_unreachable = lambda do |env, _error|
+      seen = env["rack.input"].read
+      [503, {}, []]
+    end
+    env = Rack::MockRequest.env_for("http://rails.example/upload", method: "POST", "CONTENT_TYPE" => "text/plain")
+    env["rack.input"] = input
+    env.delete("CONTENT_LENGTH")
+    assert_equal 503, Cybertrain::Rails::Proxy.new(config: config).call(env)[0]
+    assert_equal "", seen
   end
 
   # The same after a timeout, when the server did take the body.
