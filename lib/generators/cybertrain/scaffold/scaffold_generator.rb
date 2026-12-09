@@ -33,7 +33,7 @@ module Cybertrain
         say_status :run, "#{command.join(" ")} (in #{relative(root)})"
         @output = +""
         begin
-          IO.popen(command, chdir: root.to_s, err: %i[child out]) do |io|
+          IO.popen([Cybertrain::Rails.outside_bundle, *command], chdir: root.to_s, err: %i[child out]) do |io|
             io.each_line do |line|
               $stdout.print(line)
               @output << line

@@ -40,6 +40,27 @@ module Cybertrain
         Proxy.new(config: config, supervisor: supervisor, strip_prefix: strip_prefix)
       end
 
+      # env for a child that runs the cybertrain CLI, on top of what takes
+      # Bundler's variables back out of this process's environment.
+      #
+      # The CLI is installed with `gem install cybertrain`, beside the
+      # application's bundle and not in it. A child of a bundled process
+      # (bin/rails) inherits RUBYOPT=-rbundler/setup and BUNDLE_GEMFILE,
+      # and RubyGems then refuses to start it: "cybertrain is not currently
+      # included in the bundle". The Ruby the CLI starts in its turn (the
+      # CRuby preview) must not load the Rails application's bundle either.
+      # So the variables Bundler changed go back to what it found
+      # (Bundler.unbundled_env; nil unsets one). Outside a bundle, or in a
+      # bundle that holds the cybertrain gem, env is returned as it is.
+      def outside_bundle(env = {})
+        return env unless bundled_without_cli?
+
+        clean = ::Bundler.unbundled_env
+        undo = {}
+        (ENV.keys | clean.keys).each { |name| undo[name] = clean[name] unless ENV[name] == clean[name] }
+        undo.merge(env)
+      end
+
       # Forget the configuration and stop a server this process started
       # (tests).
       def reset!
@@ -49,6 +70,13 @@ module Cybertrain
       end
 
       private
+
+      def bundled_without_cli?
+        return false unless defined?(::Bundler) && ::Bundler.respond_to?(:unbundled_env)
+        return false if ENV["BUNDLE_GEMFILE"].to_s.empty?
+
+        !Gem.loaded_specs.key?("cybertrain")
+      end
 
       def logger
         ::Rails.logger if defined?(::Rails.logger)

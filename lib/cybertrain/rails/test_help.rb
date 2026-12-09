@@ -90,7 +90,7 @@ module Cybertrain
 
         def migrate(config)
           command = [config.cli, "db", "migrate"]
-          return if system(config.cli_env, *command, chdir: config.root_path.to_s)
+          return if system(Rails.outside_bundle(config.cli_env), *command, chdir: config.root_path.to_s)
 
           raise Error, "`#{command.join(" ")}` failed in #{config.root_path} (CYBERTRAIN_ENV=test)"
         end
