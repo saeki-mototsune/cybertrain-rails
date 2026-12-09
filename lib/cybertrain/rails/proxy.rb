@@ -71,6 +71,14 @@ module Cybertrain
         end
       end
 
+      # What `bin/rails routes` prints as the route's endpoint (Rails asks a
+      # Rack endpoint for its inspect): the server it forwards to, not the
+      # configuration, supervisor and logger this object holds.
+      def inspect
+        prefix = @strip_prefix ? ", without #{@strip_prefix}" : ""
+        "cybertrain (#{@config.host}:#{@config.port}#{prefix})"
+      end
+
       # The path the cybertrain server receives, with the query string.
       def upstream_path(env)
         path = env["PATH_INFO"].to_s

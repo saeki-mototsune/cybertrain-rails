@@ -23,6 +23,13 @@ class ProxyTest < Minitest::Test
     [response, JSON.parse(CybertrainRailsTest.body_of(response))]
   end
 
+  # `bin/rails routes` prints a Rack endpoint's inspect.
+  def test_inspect_names_the_server_only
+    assert_equal "cybertrain (127.0.0.1:#{@upstream.port})", @proxy.inspect
+    stripped = Cybertrain::Rails::Proxy.new(config: @config, strip_prefix: "/api/v2")
+    assert_equal "cybertrain (127.0.0.1:#{@upstream.port}, without /api/v2)", stripped.inspect
+  end
+
   def test_forwards_method_path_query_and_body
     response, seen = echo("/reports/7?x=1&y=2", method: "POST", body: "a=1",
                                                 headers: { "CONTENT_TYPE" => "application/x-www-form-urlencoded" })
