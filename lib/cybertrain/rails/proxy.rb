@@ -186,6 +186,11 @@ module Cybertrain
         handler = @config.on_unreachable
         return nil unless handler
 
+        # The request's body may have been read for the server (all of it
+        # when it came without a Content-Length): back to its start, for a
+        # handler that reads it or passes the request on to a Rails route.
+        input = env["rack.input"]
+        input.rewind if input.respond_to?(:rewind)
         response = handler.call(env, error)
         return nil unless response
 
@@ -204,6 +209,12 @@ module Cybertrain
         http = Net::HTTP.new(@config.host, @config.port)
         http.open_timeout = @config.open_timeout
         http.read_timeout = @config.read_timeout
+        # Net::HTTP sends an idempotent request a second time when the
+        # first times out or loses its connection. The proxy has its own
+        # answer to a server that fails (BadGateway, on_unreachable); a
+        # second try would double the wait, and after the response's
+        # headers have gone to the client it could not be used anyway.
+        http.max_retries = 0
         http.start do
           http.request(request) do |response|
             queue << [:response, response]

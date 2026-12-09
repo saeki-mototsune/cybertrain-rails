@@ -40,6 +40,12 @@ module Cybertrain
         Proxy.new(config: config, supervisor: supervisor, strip_prefix: strip_prefix)
       end
 
+      # Variables Bundler sets or rewrites when it loads, besides every
+      # BUNDLE_* and BUNDLER_* one. (It also puts its own exe directory at
+      # the front of PATH and MANPATH, which harms no child: those are left
+      # as they are, with whatever the application added since.)
+      BUNDLER_VARIABLES = %w[RUBYOPT RUBYLIB GEM_HOME GEM_PATH RB_USER_INSTALL].freeze
+
       # env for a child that runs the cybertrain CLI, on top of what takes
       # Bundler's variables back out of this process's environment.
       #
@@ -50,14 +56,22 @@ module Cybertrain
       # included in the bundle". The Ruby the CLI starts in its turn (the
       # CRuby preview) must not load the Rails application's bundle either.
       # So the variables Bundler changed go back to what it found
-      # (Bundler.unbundled_env; nil unsets one). Outside a bundle, or in a
-      # bundle that holds the cybertrain gem, env is returned as it is.
+      # (Bundler.unbundled_env; nil unsets one). Only Bundler's own: that
+      # is a snapshot from when Bundler loaded, and every other variable
+      # keeps the value it has now (one the application set since, in an
+      # initializer or from a .env file, reaches the child). Outside a
+      # bundle, or in a bundle that holds the cybertrain gem, env is
+      # returned as it is.
       def outside_bundle(env = {})
         return env unless bundled_without_cli?
 
         clean = ::Bundler.unbundled_env
         undo = {}
-        (ENV.keys | clean.keys).each { |name| undo[name] = clean[name] unless ENV[name] == clean[name] }
+        (ENV.keys | clean.keys).each do |name|
+          next unless BUNDLER_VARIABLES.include?(name) || name.start_with?("BUNDLE_", "BUNDLER_")
+
+          undo[name] = clean[name] unless ENV[name] == clean[name]
+        end
         undo.merge(env)
       end
 

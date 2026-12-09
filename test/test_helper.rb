@@ -13,9 +13,10 @@ module CybertrainRailsTest
   # A stand-in for the cybertrain server: answers /echo with what it
   # received, and a few paths that exercise the proxy.
   class Upstream
-    attr_reader :port
+    attr_reader :port, :hits
 
     def initialize
+      @hits = Queue.new
       started = Queue.new
       @server = WEBrick::HTTPServer.new(Port: 0, BindAddress: "127.0.0.1",
                                         Logger: WEBrick::Log.new(File::NULL), AccessLog: [],
@@ -46,7 +47,11 @@ module CybertrainRailsTest
     end
 
     def handle(req, res)
+      @hits << req.path
       case req.path
+      when "/slow"
+        sleep 1
+        res.body = "late"
       when "/cookies"
         res.cookies << WEBrick::Cookie.new("a", "1")
         res.cookies << WEBrick::Cookie.new("b", "2")

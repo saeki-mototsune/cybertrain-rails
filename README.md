@@ -174,7 +174,8 @@ given the Rack env and the error, returning a Rack response (or nil to let
 the error be raised after all). An API can answer in its own error format:
 
 ```ruby
-config.cybertrain.on_unreachable = lambda do |env, error|
+# config/initializers/cybertrain.rb
+Rails.application.config.cybertrain.on_unreachable = lambda do |env, error|
   Rails.error.report(error, handled: true)
   [503, { "content-type" => "application/json" }, [{ error: "unavailable" }.to_json]]
 end
@@ -191,7 +192,7 @@ cybertrain { get "/api/news" }          # cybertrain answers...
 get "/api/news", to: "news#index"       # ...Rails does while it is down
 
 # config/initializers/cybertrain.rb
-config.cybertrain.on_unreachable = lambda do |env, error|
+Rails.application.config.cybertrain.on_unreachable = lambda do |env, error|
   Rails.logger.warn("cybertrain is down, Rails answers #{env["PATH_INFO"]}: #{error.message}")
   [404, { "x-cascade" => "pass" }, []]
 end
@@ -201,7 +202,32 @@ With no later route for the path, a passed request is Rails' 404. The
 callable is asked only before any of the response has arrived (nothing
 listening, a closed connection, a timeout waiting for the headers), never
 for a response the server gave, whatever its status; the request's log line
-and `request.cybertrain` event name the error either way.
+and `request.cybertrain` event name the error either way. The request's
+body is rewound first, so the callable, or the Rails controller the request
+is passed to, reads it from the start.
+
+**Pass only requests that are safe to answer twice.** "Did not take" is what
+the proxy saw, not what the server did: when the wait for the headers times
+out, or the connection closes without a response, the cybertrain
+application may already have processed the request (the row is inserted,
+the mail is sent), and a Rails controller given the same `POST` does it
+again. Passing a `GET` on is safe; for the others, look at the request
+(`env["REQUEST_METHOD"]`) and answer an error, or return nil.
+
+The callable is asked for every `Cybertrain::Rails::Error` the request
+ends in, not only a server that is down: `BadGateway`, `Unavailable`, and
+the plain `Error` of a mistake in the configuration (a shared database
+cybertrain cannot use, a missing `app/ctrain`, a `forward_headers` value
+with a line break). Answering those from Rails hides them, so report the
+error as the examples do, or return nil unless it is one of the two
+(`error.is_a?(Cybertrain::Rails::BadGateway)`).
+
+A request is sent to the server once. The proxy waits `open_timeout` to
+connect and `read_timeout` for the headers, and does not try again
+(Net::HTTP's own retry of idempotent requests is off), so a server that
+hangs holds a Rails thread for at most the two together: lower them from
+the defaults (5 and 60 seconds) when the cybertrain routes answer quickly
+and something else can answer in their place.
 
 ## Production
 
@@ -246,7 +272,7 @@ binary's secret can come from Rails' own instead of a second secret to
 deploy:
 
 ```ruby
-config.cybertrain.env["CYBERTRAIN_SECRET_KEY_BASE"] = lambda do
+Rails.application.config.cybertrain.env["CYBERTRAIN_SECRET_KEY_BASE"] = lambda do
   Rails.application.key_generator.generate_key("cybertrain secret_key_base", 32).unpack1("H*")
 end
 ```
@@ -258,7 +284,7 @@ the tables Rails' migrations made:
 
 ```ruby
 # config/initializers/cybertrain.rb
-config.cybertrain.database = :primary   # a database of config/database.yml
+Rails.application.config.cybertrain.database = :primary   # a database of config/database.yml
 ```
 
 The server this gem starts, `ctrain:server`, `ctrain:migrate` and
@@ -372,6 +398,29 @@ committed rows: including the module turns off transactional tests for
 that class. Fixtures are then loaded and committed before each test; rows a
 test creates stay, so clean them up or rely on fixtures.
 
+To test what the application does while the server is down (the 502, or
+what `config.cybertrain.on_unreachable` answers), run the requests inside
+`server_unreachable`:
+
+```ruby
+test "Rails answers while cybertrain is down" do
+  Cybertrain::Rails::TestHelper.server_unreachable do
+    get "/api/news"
+    assert_response :success
+  end
+end
+```
+
+Inside the block nothing listens where the proxy connects, and the proxy
+starts no server, so each request fails at once with `BadGateway`. It works
+in any test class (no `include`, no server needed) and in any order with
+the tests that do use the server: one this process has started keeps
+running and answers again after the block. Do not point `config.port` at a
+dead port yourself: once a test has started the server, the proxy would
+wait `boot_timeout` (ten minutes here) for it to come back. The setting is
+the process's, so with tests parallelized over threads the other threads'
+requests fail during the block too (Rails' default, processes, is fine).
+
 In Rails' test environment `ctrain:migrate` and the server run from
 source with `CYBERTRAIN_ENV=test`, as in development.
 
@@ -397,10 +446,10 @@ In `config/initializers/cybertrain.rb` or `config/application.rb`:
 | `config.cybertrain.spawn` | development only | start the server on the first request that needs it |
 | `config.cybertrain.command` | see Rake tasks | the server command, as an Array |
 | `config.cybertrain.cli` | `CTRAIN_CLI`, else `"cybertrain"` | the cybertrain executable |
-| `config.cybertrain.env` | `{}` | extra environment for the server; a callable value is called when the server starts |
+| `config.cybertrain.env` | `{}` | extra environment for the server; a callable value is called when the server starts; nil (given or returned) sets no variable |
 | `config.cybertrain.allowed_hosts` | the plain names in `config.hosts` | passed as `CYBERTRAIN_ALLOWED_HOSTS` |
 | `config.cybertrain.preserve_host` | `true` | send the browser's `Host` upstream (else `host:port`) |
-| `config.cybertrain.open_timeout` / `read_timeout` / `boot_timeout` | `5` / `60` / `120` | seconds |
+| `config.cybertrain.open_timeout` / `read_timeout` / `boot_timeout` | `5` / `60` / `120` | seconds: to connect, for the response (its headers, then each read of the body), and for a server the proxy started to answer |
 | `config.cybertrain.build_on_precompile` | `false` | `assets:precompile` runs `ctrain:build` |
 | `config.cybertrain.database` | `nil` | a database of database.yml cybertrain uses too (`:primary`; `true` is `:primary`) |
 | `config.cybertrain.schema_after_migrate` | `true` | with a shared database, `db:migrate` and `db:rollback` run `ctrain:schema` in development |

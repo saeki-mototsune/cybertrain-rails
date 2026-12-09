@@ -21,6 +21,29 @@ class OutsideBundleTest < Minitest::Test
     assert_equal "-W0", Cybertrain::Rails.outside_bundle("RUBYOPT" => "-W0")["RUBYOPT"]
   end
 
+  # Bundler.unbundled_env is the environment as it was when Bundler loaded:
+  # only Bundler's variables are taken from it.
+  def test_a_variable_set_after_bundler_loaded_reaches_the_child
+    skip "needs a bundled process (bundle exec rake test)" if ENV["BUNDLE_GEMFILE"].to_s.empty?
+
+    home = ENV["HOME"]
+    ENV["EXTRA"] = "set in an initializer"
+    ENV["HOME"] = "/changed/since"
+    ENV["BUNDLE_SET_SINCE"] = "1"
+    env = Cybertrain::Rails.outside_bundle
+    refute env.key?("EXTRA")
+    refute env.key?("HOME")
+    refute env.key?("PATH")
+    assert_nil env.fetch("BUNDLE_SET_SINCE")
+    assert_equal '[nil, false, "set in an initializer"]', child(env)
+    # config.cybertrain.env (the caller's variables) still wins.
+    assert_equal '[nil, false, "x"]', child(Cybertrain::Rails.outside_bundle("EXTRA" => "x"))
+  ensure
+    ENV.delete("EXTRA")
+    ENV.delete("BUNDLE_SET_SINCE")
+    ENV["HOME"] = home
+  end
+
   def test_env_is_returned_as_it_is_outside_a_bundle
     gemfile = ENV.delete("BUNDLE_GEMFILE")
     assert_equal({ "EXTRA" => "x" }, Cybertrain::Rails.outside_bundle("EXTRA" => "x"))
