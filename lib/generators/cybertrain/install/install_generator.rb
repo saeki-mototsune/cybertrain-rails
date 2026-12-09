@@ -34,7 +34,7 @@ module Cybertrain
         extra << "--database=mysql" if shared_database == :mysql && extra.none? { |o| o.start_with?("--database") }
         command = [cli, "new", root.basename.to_s, *extra]
         say_status :run, "#{command.join(" ")} (in #{relative(parent)})"
-        return if system(*command, chdir: parent.to_s)
+        return if system(Cybertrain::Rails.outside_bundle, *command, chdir: parent.to_s)
 
         raise ::Thor::Error, "`#{command.join(" ")}` failed: is the cybertrain gem installed? " \
                              "(gem install cybertrain; `cybertrain doctor` checks the toolchain)"

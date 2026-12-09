@@ -65,7 +65,7 @@ module Cybertrain
           # A process group of its own, so stop reaches what it starts (the
           # development server runs the preview and the compiled binary as
           # children).
-          @pid = Process.spawn(@config.server_env, *command, chdir: dir.to_s, pgroup: true)
+          @pid = Process.spawn(Rails.outside_bundle(@config.server_env), *command, chdir: dir.to_s, pgroup: true)
           payload[:pid] = @pid
         end
         install_at_exit

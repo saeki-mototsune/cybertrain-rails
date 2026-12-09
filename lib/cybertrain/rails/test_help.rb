@@ -33,6 +33,15 @@ module Cybertrain
     # transactional tests for that class (use_transactional_tests = false),
     # so fixtures and the rows a test creates are committed and visible
     # to it; clean up what a test leaves behind, or use fixtures only.
+    #
+    # What the application does while the server is down (the 502, or
+    # config.cybertrain.on_unreachable's answer) is tested inside
+    # server_unreachable's block, which needs no server and no include:
+    #
+    #   Cybertrain::Rails::TestHelper.server_unreachable do
+    #     get articles_path
+    #     assert_response :bad_gateway
+    #   end
     module TestHelper
       extend ActiveSupport::Concern
 
@@ -68,6 +77,40 @@ module Cybertrain
           end
         end
 
+        # Runs the block with the cybertrain server out of reach: requests
+        # to cybertrain routes find nothing listening and fail at once with
+        # BadGateway (config.cybertrain.on_unreachable is asked, when set),
+        # whether or not start_server has started a server in this process.
+        # That server keeps running, and answers again after the block.
+        #
+        # For the block the configuration points at a port this process
+        # holds without listening on it, and starting a server is off (so
+        # nothing waits boot_timeout for one). The configuration is the
+        # process's: with tests run in parallel threads, the other threads'
+        # requests fail too. Rails' default, parallel processes, is fine.
+        def server_unreachable
+          raise ArgumentError, "server_unreachable takes a block" unless block_given?
+
+          @mutex.synchronize do
+            config = Cybertrain::Rails.config
+            port = config.port
+            spawn = config.spawn
+            # Bound, never listening: a connection is refused, and no
+            # other process can be given the port meanwhile.
+            closed = Socket.new(Addrinfo.ip(config.host).afamily, :STREAM)
+            begin
+              closed.bind(Addrinfo.tcp(config.host, 0))
+              config.port = closed.local_address.ip_port
+              config.spawn = false
+              yield
+            ensure
+              config.port = port
+              config.spawn = spawn
+              closed.close
+            end
+          end
+        end
+
         # Forget that the server was started (the gem's own tests).
         def reset!
           @mutex.synchronize { @started = false }
@@ -90,7 +133,7 @@ module Cybertrain
 
         def migrate(config)
           command = [config.cli, "db", "migrate"]
-          return if system(config.cli_env, *command, chdir: config.root_path.to_s)
+          return if system(Rails.outside_bundle(config.cli_env), *command, chdir: config.root_path.to_s)
 
           raise Error, "`#{command.join(" ")}` failed in #{config.root_path} (CYBERTRAIN_ENV=test)"
         end

@@ -26,14 +26,21 @@ module Cybertrain
       # The `cybertrain` executable the rake tasks and the default
       # development command run.
       attr_accessor :cli
-      # Extra environment variables for a server this gem starts.
+      # Extra environment variables for a server this gem starts. A value
+      # that responds to call is called when the server's environment is
+      # built (ctrain:server, or the first request that starts a server),
+      # not when the initializer runs: for a value that needs the booted
+      # application, such as a secret derived from Rails' own. nil (given
+      # or returned) sets no variable.
       attr_accessor :env
       # Host names the server accepts besides localhost (cybertrain's
       # CYBERTRAIN_ALLOWED_HOSTS). nil: the plain host names in
       # Rails' config.hosts.
       attr_accessor :allowed_hosts
-      # Seconds the proxy waits to connect, for a response, and for a server
-      # it started to answer.
+      # Seconds the proxy waits to connect, for a response (its headers,
+      # then each read of its body), and for a server it started to answer.
+      # A request is sent once: one that times out is not sent again, so
+      # open_timeout + read_timeout bounds the wait for the headers.
       attr_accessor :open_timeout, :read_timeout, :boot_timeout
       # Send the browser's Host header upstream (true), or host:port (false).
       # cybertrain builds absolute URLs from it.
@@ -61,6 +68,19 @@ module Cybertrain
       # reads (request.header("x-user-id")) as long as only this proxy
       # reaches its port.
       attr_accessor :forward_headers
+      # What answers a request the cybertrain server did not take (nothing
+      # listens on its port, it closed the connection or timed out before
+      # the response's headers, or a server this gem started did not come
+      # up): a callable given the Rack env and the error (BadGateway,
+      # Unavailable or another Cybertrain::Rails::Error), returning a Rack
+      # response. nil (the default), or a callable that returns nil, leaves
+      # it to Rails: the proxy raises the error. A response whose headers
+      # carry "x-cascade" => "pass" makes Rails' router try the routes drawn
+      # after the cybertrain one, so a Rails controller kept for the same
+      # path answers while the server is down. Only for requests that are
+      # safe to answer twice: after a timeout the server may have processed
+      # the one it was sent.
+      attr_accessor :on_unreachable
 
       def initialize
         @root = "app/ctrain"
@@ -79,6 +99,7 @@ module Cybertrain
         @database = nil
         @schema_after_migrate = true
         @forward_headers = {}
+        @on_unreachable = nil
       end
 
       # The application directory as an absolute Pathname.
@@ -158,7 +179,17 @@ module Cybertrain
         }
         hosts = resolved_allowed_hosts
         result["CYBERTRAIN_ALLOWED_HOSTS"] = hosts.join(",") unless hosts.empty?
-        result.merge(cli_env).merge(env.to_h { |k, v| [k.to_s, v.to_s] })
+        result.merge(cli_env).merge(extra_env)
+      end
+
+      # config.env with its callables called. A nil value, or a callable
+      # that returns nil, sets nothing: the variable is left as the server
+      # would have it without the entry.
+      def extra_env
+        env.each_with_object({}) do |(name, value), result|
+          value = value.call if value.respond_to?(:call)
+          result[name.to_s] = value.to_s unless value.nil?
+        end
       end
 
       # The environment of the cybertrain CLI (and the server): the shared

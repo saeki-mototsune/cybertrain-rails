@@ -155,6 +155,40 @@ class RailsAppTest < Minitest::Test
     assert_match(/Proxied GET \/ctrain\/x to cybertrain 127\.0\.0\.1:\d+ -> Cybertrain::Rails::BadGateway in/, out)
   end
 
+  def test_on_unreachable_can_pass_to_the_next_rails_route
+    out = run_in_app(<<~RUBY, "CTRAIN_PORT" => CybertrainRailsTest.free_port.to_s)
+      require "./config/application"
+      log = StringIO.new
+      Rails.application.config.logger = Logger.new(log)
+      Rails.application.config.action_dispatch.show_exceptions = :rescuable
+      Rails.application.config.cybertrain.on_unreachable = ->(env, error) { [404, { "x-cascade" => "pass" }, []] }
+      Rails.application.initialize!
+      require "rack/mock"
+      app = Rack::MockRequest.new(Rails.application)
+      both = app.get("/both", "HTTP_HOST" => "rails.example")
+      puts both.status, both.body
+      # No Rails route after this one: Rails' own 404.
+      puts app.get("/ctrain/x", "HTTP_HOST" => "rails.example").status
+      puts log.string
+    RUBY
+    assert_equal ["200", "hello from rails", "404"], out.lines.first(3).map(&:chomp)
+    assert_match(/Proxied GET \/both to cybertrain 127\.0\.0\.1:\d+ -> Cybertrain::Rails::BadGateway in/, out)
+  end
+
+  def test_env_values_may_be_computed_when_the_server_starts
+    out = run_in_app(<<~RUBY)
+      require "./config/application"
+      Rails.application.config.cybertrain.env = {
+        "CYBERTRAIN_SECRET_KEY_BASE" => -> { Rails.application.key_generator.generate_key("cybertrain", 32).unpack1("H*") },
+        CYBERTRAIN_LOG_LEVEL: :warn
+      }
+      Rails.application.initialize!
+      env = Cybertrain::Rails.config.server_env
+      puts env["CYBERTRAIN_SECRET_KEY_BASE"].length, env["CYBERTRAIN_LOG_LEVEL"]
+    RUBY
+    assert_equal %w[64 warn], out.lines.map(&:chomp)
+  end
+
   def test_proxied_requests_are_logged
     out = run_in_app(<<~RUBY)
       require "./config/application"

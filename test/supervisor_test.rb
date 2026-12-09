@@ -94,6 +94,17 @@ class SupervisorTest < Minitest::Test
     refute config.spawn?
   end
 
+  # A value that responds to call is called when the environment is built;
+  # nil, given or returned, sets no variable (not an empty one).
+  def test_env_values_are_called_and_nil_sets_nothing
+    @config.env = { "EXTRA" => -> { "late" }, :SYMBOL => 1, "ABSENT" => -> {}, "NIL" => nil, "PORT" => nil, "EMPTY" => "" }
+    env = @config.server_env
+    assert_equal ["late", "1", ""], env.values_at("EXTRA", "SYMBOL", "EMPTY")
+    refute env.key?("ABSENT")
+    refute env.key?("NIL")
+    assert_equal @config.port.to_s, env["PORT"]
+  end
+
   def test_allowed_hosts_come_from_rails_hosts_by_default
     @config.allowed_hosts = %w[app.test]
     assert_equal "app.test", @config.server_env["CYBERTRAIN_ALLOWED_HOSTS"]

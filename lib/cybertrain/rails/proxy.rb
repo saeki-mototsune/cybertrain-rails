@@ -20,6 +20,8 @@ module Cybertrain
     # in development, public/502.html or public/503.html in production, and
     # error reporters (config.action_dispatch.rescue_responses maps them).
     # Outside one (a bare Rack stack) it answers a plain-text 502 or 503.
+    # config.on_unreachable answers in their place (an API's own JSON
+    # error, or X-Cascade: pass to let the next Rails route answer).
     class Proxy
       # Hop-by-hop headers (RFC 9110 7.6.1), never forwarded either way.
       HOP_BY_HOP = %w[
@@ -57,18 +59,24 @@ module Cybertrain
           response = begin
             @supervisor&.ensure_running
             forward(env, request_class)
-          rescue Unavailable, BadGateway => e
-            raise if raise_errors?(env)
-
-            error(e.is_a?(Unavailable) ? 503 : 502, e.message)
           rescue Error => e
+            handled = unreachable_response(env, e, payload)
+            next handled if handled
             raise if raise_errors?(env)
 
-            error(503, e.message)
+            error(e.is_a?(BadGateway) ? 502 : 503, e.message)
           end
           payload[:status] = response[0]
           response
         end
+      end
+
+      # What `bin/rails routes` prints as the route's endpoint (Rails asks a
+      # Rack endpoint for its inspect): the server it forwards to, not the
+      # configuration, supervisor and logger this object holds.
+      def inspect
+        prefix = @strip_prefix ? ", without #{@strip_prefix}" : ""
+        "cybertrain (#{@config.host}:#{@config.port}#{prefix})"
       end
 
       # The path the cybertrain server receives, with the query string.
@@ -170,6 +178,31 @@ module Cybertrain
         end
       end
 
+      # config.on_unreachable's answer to a request the server did not
+      # take, or nil without one (or when it returns nil). The event then
+      # carries the error as Rails' instrumenter would have recorded a
+      # raised one, and no status: the log line names the error.
+      def unreachable_response(env, error, payload)
+        handler = @config.on_unreachable
+        return nil unless handler
+
+        # The request's body may have been read for the server (all of it
+        # when it came without a Content-Length): back to its start for a
+        # handler that reads it, and again after the handler for a Rails
+        # route it passes the request on to. An input that cannot rewind
+        # (Rack 3 allows one; Puma's and Rails' can) stays where it was
+        # read to: the proxy keeps no copy of a body it streams.
+        input = env["rack.input"]
+        input.rewind if input.respond_to?(:rewind)
+        response = handler.call(env, error)
+        input.rewind if input.respond_to?(:rewind)
+        return nil unless response
+
+        payload[:exception] = [error.class.name, error.message]
+        payload[:exception_object] = error
+        response
+      end
+
       # Inside a Rails application, whose ShowExceptions middleware renders
       # (or, with show_exceptions = :none, re-raises) what the proxy raises.
       def raise_errors?(env)
@@ -180,6 +213,12 @@ module Cybertrain
         http = Net::HTTP.new(@config.host, @config.port)
         http.open_timeout = @config.open_timeout
         http.read_timeout = @config.read_timeout
+        # Net::HTTP sends an idempotent request a second time when the
+        # first times out or loses its connection. The proxy has its own
+        # answer to a server that fails (BadGateway, on_unreachable); a
+        # second try would double the wait, and after the response's
+        # headers have gone to the client it could not be used anyway.
+        http.max_retries = 0
         http.start do
           http.request(request) do |response|
             queue << [:response, response]

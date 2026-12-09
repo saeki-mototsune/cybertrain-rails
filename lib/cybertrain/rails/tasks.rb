@@ -27,7 +27,7 @@ module Cybertrain
           abort "[cybertrain] #{e.message}"
         end
         puts "[cybertrain] #{command.join(" ")} in #{dir} (port #{config.port})"
-        Kernel.exec(env, *command, chdir: dir.to_s)
+        Kernel.exec(Rails.outside_bundle(env), *command, chdir: dir.to_s)
       end
 
       def migrate
@@ -74,7 +74,7 @@ module Cybertrain
       def run(command, env: {}, dir: nil, fail: :abort)
         dir ||= require_root
         puts "[cybertrain] #{command.join(" ")} in #{dir}"
-        ok = system(env, *command, chdir: dir.to_s)
+        ok = system(Rails.outside_bundle(env), *command, chdir: dir.to_s)
         return true if ok
 
         status = ok.nil? ? "could not be started (is #{command.first} installed?)" : "failed"

@@ -23,6 +23,13 @@ class ProxyTest < Minitest::Test
     [response, JSON.parse(CybertrainRailsTest.body_of(response))]
   end
 
+  # `bin/rails routes` prints a Rack endpoint's inspect.
+  def test_inspect_names_the_server_only
+    assert_equal "cybertrain (127.0.0.1:#{@upstream.port})", @proxy.inspect
+    stripped = Cybertrain::Rails::Proxy.new(config: @config, strip_prefix: "/api/v2")
+    assert_equal "cybertrain (127.0.0.1:#{@upstream.port}, without /api/v2)", stripped.inspect
+  end
+
   def test_forwards_method_path_query_and_body
     response, seen = echo("/reports/7?x=1&y=2", method: "POST", body: "a=1",
                                                 headers: { "CONTENT_TYPE" => "application/x-www-form-urlencoded" })
@@ -124,6 +131,102 @@ class ProxyTest < Minitest::Test
     proxy = Cybertrain::Rails::Proxy.new(config: @config, supervisor: supervisor)
     response = proxy.call(Rack::MockRequest.env_for("http://rails.example/x"))
     assert_equal 503, response[0]
+  end
+
+  def test_on_unreachable_answers_for_a_server_that_is_down
+    config = CybertrainRailsTest.config_for(CybertrainRailsTest.free_port)
+    seen = []
+    config.on_unreachable = lambda do |env, error|
+      seen << [env["PATH_INFO"], error.class]
+      [503, { "content-type" => "application/json" }, ['{"error":"unavailable"}']]
+    end
+    proxy = Cybertrain::Rails::Proxy.new(config: config)
+    # Inside Rails too, where the error would otherwise be raised.
+    env = Rack::MockRequest.env_for("http://rails.example/x").merge("action_dispatch.show_exceptions" => :all)
+    response = proxy.call(env)
+    assert_equal 503, response[0]
+    assert_equal '{"error":"unavailable"}', CybertrainRailsTest.body_of(response)
+    assert_equal [["/x", Cybertrain::Rails::BadGateway]], seen
+  end
+
+  # Net::HTTP's own second try of an idempotent request is off: the wait
+  # is read_timeout once, and the server sees the request once.
+  def test_a_request_that_times_out_is_not_sent_again
+    @config.read_timeout = 0.3
+    response = call("/slow")
+    assert_equal 502, response[0]
+    assert_match(/Net::ReadTimeout/, CybertrainRailsTest.body_of(response))
+    sleep 0.5 # a second try would have reached the server by now
+    assert_equal ["/slow"], Array.new(@upstream.hits.size) { @upstream.hits.pop }
+  end
+
+  # The body was read to its end for the server (it came without a
+  # Content-Length); the handler, and a Rails route it passes the request
+  # on to, read it from the start.
+  def test_on_unreachable_gets_the_request_body_from_its_start
+    bytes = (0..255).to_a.pack("C*") * 3
+    [true, false].each do |with_length|
+      config = CybertrainRailsTest.config_for(CybertrainRailsTest.free_port)
+      seen = nil
+      config.on_unreachable = lambda do |env, _error|
+        seen = env["rack.input"].read
+        [404, { "x-cascade" => "pass" }, []]
+      end
+      env = Rack::MockRequest.env_for("http://rails.example/upload", method: "POST", input: StringIO.new(bytes.dup),
+                                                                     "CONTENT_TYPE" => "application/octet-stream")
+      env.delete("CONTENT_LENGTH") unless with_length
+      assert_equal 404, Cybertrain::Rails::Proxy.new(config: config).call(env)[0]
+      assert_equal bytes, seen, "with_length: #{with_length}"
+      # The handler read it to its end; the next route reads it from the start.
+      assert_equal bytes, env["rack.input"].read, "with_length: #{with_length}"
+    end
+  end
+
+  # Rack 3 allows an input without rewind. The proxy keeps no copy of a
+  # body it streams, so such a body is not replayed: the handler is still
+  # asked, and reads whatever the failed request left.
+  def test_on_unreachable_with_an_input_that_cannot_rewind
+    input = Class.new do
+      def initialize(bytes) = @io = StringIO.new(bytes)
+      def read(*args) = @io.read(*args)
+    end.new("a=1")
+    config = CybertrainRailsTest.config_for(CybertrainRailsTest.free_port)
+    seen = nil
+    config.on_unreachable = lambda do |env, _error|
+      seen = env["rack.input"].read
+      [503, {}, []]
+    end
+    env = Rack::MockRequest.env_for("http://rails.example/upload", method: "POST", "CONTENT_TYPE" => "text/plain")
+    env["rack.input"] = input
+    env.delete("CONTENT_LENGTH")
+    assert_equal 503, Cybertrain::Rails::Proxy.new(config: config).call(env)[0]
+    assert_equal "", seen
+  end
+
+  # The same after a timeout, when the server did take the body.
+  def test_on_unreachable_gets_the_request_body_after_a_timeout
+    @config.read_timeout = 0.3
+    seen = nil
+    @config.on_unreachable = lambda do |env, error|
+      seen = [env["rack.input"].read, error.class]
+      [503, {}, []]
+    end
+    assert_equal 503, call("/slow", method: "POST", body: "a=1")[0]
+    assert_equal ["a=1", Cybertrain::Rails::BadGateway], seen
+  end
+
+  def test_on_unreachable_returning_nil_leaves_the_error_to_rails
+    config = CybertrainRailsTest.config_for(CybertrainRailsTest.free_port)
+    config.on_unreachable = ->(_env, _error) { nil }
+    proxy = Cybertrain::Rails::Proxy.new(config: config)
+    assert_equal 502, proxy.call(Rack::MockRequest.env_for("http://rails.example/x"))[0]
+    env = Rack::MockRequest.env_for("http://rails.example/x").merge("action_dispatch.show_exceptions" => :all)
+    assert_raises(Cybertrain::Rails::BadGateway) { proxy.call(env) }
+  end
+
+  def test_on_unreachable_is_not_asked_about_a_response_the_server_gave
+    @config.on_unreachable = ->(_env, _error) { flunk "the server answered" }
+    assert_equal 200, call("/x")[0]
   end
 
   def test_forward_headers_replace_what_the_browser_sent

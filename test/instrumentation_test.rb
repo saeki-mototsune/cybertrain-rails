@@ -41,6 +41,16 @@ class InstrumentationTest < Minitest::Test
     assert_equal "Cybertrain::Rails::BadGateway", @events.last.payload[:exception].first
   end
 
+  def test_request_event_of_a_handled_failure
+    @config.port = CybertrainRailsTest.free_port
+    @config.on_unreachable = ->(_env, _error) { [404, { "x-cascade" => "pass" }, []] }
+    Cybertrain::Rails::Proxy.new(config: @config).call(Rack::MockRequest.env_for("/x"))
+    payload = @events.last.payload
+    assert_nil payload[:status]
+    assert_equal "Cybertrain::Rails::BadGateway", payload[:exception].first
+    assert_kind_of Cybertrain::Rails::BadGateway, payload[:exception_object]
+  end
+
   def test_log_lines
     log = StringIO.new
     subscriber = Cybertrain::Rails::LogSubscriber.new
