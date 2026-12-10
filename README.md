@@ -16,10 +16,6 @@ browser ──> Rails (Puma) ──┬── Rails controllers
                            └── cybertrain routes ──HTTP──> app/ctrain binary (127.0.0.1:3100)
 ```
 
-Status: 0.2.0, not released to rubygems.org. Use it from
-GitHub: `gem "cybertrain-rails", github: "saeki-mototsune/cybertrain-rails"`.
-The design record is D118 in [CyberTrain's docs/design.md](https://github.com/saeki-mototsune/CyberTrain/blob/main/docs/design.md).
-
 ## Setup
 
 Requirements: Rails 7.1 or newer, and the `cybertrain` command (`gem install
