@@ -301,7 +301,8 @@ or `DATABASE_URL`), without Rails connecting:
 database is SQLite or MySQL: it makes the cybertrain application for the
 same database and writes the line above (`--skip-database` keeps
 cybertrain on a database of its own). An application built for the other
-database is refused with the line to change in `app/ctrain/bin/NAME.rb`.
+database is refused with the line to change in `app/ctrain/bin/NAME.rb` and
+`bin/db.rb`.
 
 ### The schema: Rails owns it
 
@@ -326,7 +327,7 @@ Rails versions in `schema_migrations` (the same table in both) show as
 there is a warning, since the migration has already run.
 
 cybertrain keeps its own services in tables named `cybertrain_*` (jobs,
-cache, streams, leases, the scheduler). They are created in the shared
+cache, streams, feeds, leases, the scheduler). They are created in the shared
 database when first used, and this gem keeps them out of Rails'
 `db/schema.rb` (`ActiveRecord::SchemaDumper.ignore_tables`).
 
@@ -359,9 +360,9 @@ Rails is simpler.
 - Each process has its own connection pool. On SQLite both use WAL and
   wait on locks, as two Rails processes would; long write transactions on
   one side make the other wait.
-- Table names are shared: a cybertrain `generate authentication` would
-  make `users` and `sessions` tables beside Rails' own. Use Rails' tables,
-  or other names.
+- Table names are shared: a cybertrain `generate authentication` creates
+  `users` and `sessions` tables, and its migration fails where Rails
+  already has tables of those names. Use Rails' tables, or other names.
 
 ## Testing through Rails
 
@@ -428,8 +429,8 @@ source with `CYBERTRAIN_ENV=test`, as in development.
 | Task | Runs, in app/ctrain |
 | --- | --- |
 | `ctrain:build` | `cybertrain build` |
-| `ctrain:server` | `dist/NAME server` (`cybertrain server PORT` in development), in the foreground |
-| `ctrain:migrate` | `dist/NAME migrate`, or `cybertrain db migrate` in development or before a build |
+| `ctrain:server` | `dist/NAME server` (`cybertrain server PORT` in development and test), in the foreground |
+| `ctrain:migrate` | `dist/NAME migrate`, or `cybertrain db migrate` in development and test, or before a build |
 | `ctrain:schema` | `cybertrain db schema` on the shared database (above) |
 | `ctrain:test` | `cybertrain test` |
 

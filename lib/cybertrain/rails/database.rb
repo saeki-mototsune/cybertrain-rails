@@ -20,7 +20,7 @@ module Cybertrain
       MYSQL_ADAPTERS = %w[mysql2 trilogy].freeze
 
       # The tables cybertrain creates for its own services (jobs, the
-      # cache, streams, leases, the scheduler, the test marker): kept out of
+      # cache, streams, feeds, leases, the scheduler, the test marker): kept out of
       # Rails' db/schema.rb when the two share a database. cybertrain's
       # dumper leaves them out of its own db/schema.rb in the same way.
       FRAMEWORK_TABLES = /\Acybertrain_/
