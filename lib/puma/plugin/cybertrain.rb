@@ -4,7 +4,8 @@
 #   plugin :cybertrain if ENV["CYBERTRAIN_IN_PUMA"]
 #
 # Once Puma has booted, its main process starts `bin/rails ctrain:server`
-# (the built binary, on config.cybertrain.port), starts it again if it
+# (the built binary outside development and test, on
+# config.cybertrain.port), starts it again if it
 # exits, and stops it when Puma stops or restarts. One server for the whole
 # Puma, whatever the number of workers. In a container this replaces the
 # separate `ctrain: bin/rails ctrain:server` process.
