@@ -1,4 +1,7 @@
 require_relative "test_helper"
+require "tmpdir"
+require "active_record"
+require "active_support/test_case"
 require "cybertrain/rails/test_help"
 
 # Cybertrain::Rails::TestHelper.server_unreachable, on the process's own
@@ -65,5 +68,103 @@ class TestHelpTest < Minitest::Test
     assert_equal @upstream.port, @config.port
     assert_equal 200, status
     assert_raises(ArgumentError) { Cybertrain::Rails::TestHelper.server_unreachable }
+  end
+end
+
+# Cybertrain::Rails::TestHelper's cleanup after a test, on a SQLite
+# database of ActiveRecord::Base's.
+class TestHelpCleanupTest < Minitest::Test
+  Helper = Cybertrain::Rails::TestHelper
+
+  def setup
+    Cybertrain::Rails.reset!
+    Helper.reset!
+    @dir = Dir.mktmpdir
+    ActiveRecord::Base.establish_connection(adapter: "sqlite3", database: File.join(@dir, "test.sqlite3"))
+    ActiveRecord::Schema.verbose = false
+    ActiveRecord::Schema.define(version: 1) do
+      create_table(:authors) { |t| t.string :name }
+      # A foreign key the deletion order would break (authors go first).
+      create_table(:books) { |t| t.references :author, foreign_key: true }
+      create_table(:cybertrain_jobs) { |t| t.string :name }
+      create_table(:countries) { |t| t.string :name }
+    end
+    connection.execute("INSERT INTO authors (id, name) VALUES (1, 'a')")
+    connection.execute("INSERT INTO books (author_id) VALUES (1)")
+    connection.execute("INSERT INTO cybertrain_jobs (name) VALUES ('job')")
+    connection.execute("INSERT INTO countries (name) VALUES ('jp')")
+  end
+
+  def teardown
+    ActiveRecord::Base.connection_pool.disconnect!
+    ActiveRecord::Base.remove_connection
+    FileUtils.rm_rf(@dir)
+    Helper.reset!
+    Cybertrain::Rails.reset!
+  end
+
+  def connection = ActiveRecord::Base.connection_pool.lease_connection
+
+  def counts
+    %w[authors books cybertrain_jobs countries schema_migrations ar_internal_metadata].to_h do |table|
+      [table, connection.select_value("SELECT COUNT(*) FROM #{table}")]
+    end
+  end
+
+  def test_clean_database_deletes_every_row_but_the_kept_tables
+    assert connection.foreign_keys("books").any?
+    Helper.keep_tables = [:countries]
+    Helper.clean_database!
+    assert_equal({ "authors" => 0, "books" => 0, "cybertrain_jobs" => 1, "countries" => 1,
+                   "schema_migrations" => 1, "ar_internal_metadata" => 1 }, counts)
+    Helper.keep_tables = []
+    Helper.clean_database!
+    assert_equal 0, counts["countries"]
+  end
+
+  def test_cleanup_nil_leaves_the_rows
+    assert_equal :deletion, Helper.cleanup
+    Helper.cleanup = nil
+    Helper.after_test
+    assert_equal 1, counts["authors"]
+    Helper.cleanup = "deletion"
+    Helper.after_test
+    assert_equal 0, counts["authors"]
+    assert_raises(ArgumentError) { Helper.cleanup = :truncation }
+  end
+
+  # The comparison run against the Rails controllers: nothing to clean up
+  # after (the tests keep their transactions), no server to start.
+  def test_routes_off_neither_clean_nor_start
+    config = Cybertrain::Rails.config
+    config.routes_enabled = false
+    port = config.port
+    Helper.after_test
+    assert_equal 1, counts["authors"]
+    Helper.start_server
+    assert_equal [port, nil, false], [config.port, config.spawn, config.test_clock]
+    assert_nil Cybertrain::Rails.supervisor.pid
+  end
+
+  # A Minitest class that includes the module: no transactions, and every
+  # row the test left deleted in its teardown.
+  def test_an_including_test_case_cleans_up_after_each_test
+    klass = Class.new(ActiveSupport::TestCase) do
+      class_attribute :use_transactional_tests, default: true
+      define_method(:test_creates_a_row) do
+        ActiveRecord::Base.connection_pool.lease_connection.execute("INSERT INTO authors (name) VALUES ('b')")
+        pass
+      end
+    end
+    klass.include(Helper)
+    assert_equal false, klass.use_transactional_tests
+    # start_server has nothing to start here.
+    Helper.instance_variable_set(:@started, true)
+    result = klass.new("test_creates_a_row").run
+    assert_predicate result, :passed?, result.failures.map(&:message).join("\n")
+    assert_equal 0, counts["authors"]
+    assert_equal 1, counts["cybertrain_jobs"]
+  ensure
+    Minitest::Runnable.runnables.delete(klass)
   end
 end

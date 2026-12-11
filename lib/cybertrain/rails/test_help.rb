@@ -32,7 +32,13 @@ module Cybertrain
     # sees only committed rows. Including the module turns off
     # transactional tests for that class (use_transactional_tests = false),
     # so fixtures and the rows a test creates are committed and visible
-    # to it; clean up what a test leaves behind, or use fixtures only.
+    # to it, and after each test deletes every row the test left
+    # (clean_database!; TestHelper.cleanup = nil leaves that to you).
+    #
+    # With the cybertrain routes switched off (CYBERTRAIN_ROUTES=off, to run
+    # the same tests against the Rails controllers the routes drawn after
+    # them lead to), including the module changes nothing: no server, the
+    # transactions stay on, no cleanup.
     #
     # What the application does while the server is down (the 502, or
     # config.cybertrain.on_unreachable's answer) is tested inside
@@ -46,24 +52,90 @@ module Cybertrain
       extend ActiveSupport::Concern
 
       included do
-        self.use_transactional_tests = false if respond_to?(:use_transactional_tests=)
-        setup { Cybertrain::Rails::TestHelper.start_server } if respond_to?(:setup)
+        if Cybertrain::Rails.config.routes_enabled?
+          self.use_transactional_tests = false if respond_to?(:use_transactional_tests=)
+          setup { Cybertrain::Rails::TestHelper.start_server } if respond_to?(:setup)
+          teardown { Cybertrain::Rails::TestHelper.after_test } if respond_to?(:teardown)
+        end
       end
 
       # A first build of the compiled loop can take minutes.
       BOOT_TIMEOUT = 600
 
+      # Tables clean_database! never empties: Rails' own, and cybertrain's
+      # (its jobs, cache... which the running server uses).
+      KEPT_TABLES = %w[schema_migrations ar_internal_metadata].freeze
+      KEPT_PATTERN = /\Acybertrain_/
+
+      CLEANUPS = [:deletion, nil].freeze
+
       @mutex = Mutex.new
       @started = false
+      @cleanup = :deletion
+      @keep_tables = []
 
       class << self
+        # What runs after each test that used the server: :deletion (the
+        # default) runs clean_database!, nil nothing (for an application
+        # that cleans up its own way, with DatabaseCleaner for instance).
+        attr_reader :cleanup
+
+        def cleanup=(value)
+          value = value.to_sym unless value.nil?
+          raise ArgumentError, "cleanup must be :deletion or nil, not #{value.inspect}" unless CLEANUPS.include?(value)
+
+          @cleanup = value
+        end
+
+        # More tables clean_database! leaves as they are (names, as Strings
+        # or Symbols), besides schema_migrations, ar_internal_metadata and
+        # cybertrain_*: tables of reference data a migration fills, say.
+        attr_reader :keep_tables
+
+        def keep_tables=(names)
+          @keep_tables = Array(names).map(&:to_s)
+        end
+
+        # Deletes every row of every table of ActiveRecord::Base's database
+        # but the kept ones, with foreign keys unchecked meanwhile. Rows
+        # are deleted, not truncated: the tables, their sequences and the
+        # schema stay. Fixtures are loaded again before the next test.
+        def clean_database!
+          return unless defined?(::ActiveRecord::Base)
+
+          ::ActiveRecord::Base.connection_pool.with_connection do |connection|
+            tables = connection.tables.reject { |name| kept_table?(name) }
+            connection.disable_referential_integrity do
+              tables.each { |name| connection.delete("DELETE FROM #{connection.quote_table_name(name)}") }
+            end
+          end
+          # The fixtures' rows are gone: the next test must insert them again.
+          ::ActiveRecord::FixtureSet.reset_cache if defined?(::ActiveRecord::FixtureSet)
+        end
+
+        # The teardown of a test that included the module (and the RSpec
+        # tag's after hook).
+        def after_test
+          return unless Cybertrain::Rails.config.routes_enabled?
+
+          clean_database! if cleanup == :deletion
+        end
+
         # Starts the server for this test process, once. CTRAIN_TEST_PORT
-        # names the port to use; otherwise a free one is picked.
+        # names the port to use; otherwise a free one is picked. Nothing
+        # happens while the routes are switched off (CYBERTRAIN_ROUTES=off).
+        #
+        # The server gets CYBERTRAIN_TEST_CLOCK=1, and config.test_clock is
+        # turned on: while a test moves Time.now (travel_to, freeze_time),
+        # each request carries it in X-Cybertrain-Test-Time and the server
+        # handles the request at that time (to the second).
         def start_server
           @mutex.synchronize do
             return if @started
 
             config = Cybertrain::Rails.config
+            return unless config.routes_enabled?
+
             config.port = Integer(ENV.fetch("CTRAIN_TEST_PORT") { free_port(config.host) })
             config.spawn = true
             config.boot_timeout = [config.boot_timeout.to_i, BOOT_TIMEOUT].max
@@ -72,6 +144,8 @@ module Cybertrain
             else
               migrate(config)
             end
+            config.env = { "CYBERTRAIN_TEST_CLOCK" => "1" }.merge(config.env.to_h { |k, v| [k.to_s, v] })
+            config.test_clock = true
             Cybertrain::Rails.supervisor.ensure_running
             @started = true
           end
@@ -111,12 +185,21 @@ module Cybertrain
           end
         end
 
-        # Forget that the server was started (the gem's own tests).
+        # Forget that the server was started, and the cleanup settings (the
+        # gem's own tests).
         def reset!
-          @mutex.synchronize { @started = false }
+          @mutex.synchronize do
+            @started = false
+            @cleanup = :deletion
+            @keep_tables = []
+          end
         end
 
         private
+
+        def kept_table?(name)
+          KEPT_TABLES.include?(name) || name.match?(KEPT_PATTERN) || keep_tables.include?(name)
+        end
 
         # Rails' parallel test workers each connect to a database of their
         # own (storage/test.sqlite3-0, -1...): point cybertrain at the one

@@ -249,7 +249,7 @@ class RailsAppTest < Minitest::Test
       loop do
         client = listener.accept
         while (line = client.gets) && line != "\\r\\n"; end
-        body = [ENV["PORT"], ENV["CYBERTRAIN_ENV"]].join(",")
+        body = [ENV["PORT"], ENV["CYBERTRAIN_ENV"], ENV["CYBERTRAIN_TEST_CLOCK"]].join(",")
         client.write("HTTP/1.1 200 OK\\r\\ncontent-length: \#{body.bytesize}\\r\\nconnection: close\\r\\n\\r\\n\#{body}")
         client.close
       end
@@ -270,6 +270,7 @@ class RailsAppTest < Minitest::Test
       puts response.status
       puts response.body
       puts Cybertrain::Rails.config.port
+      p Cybertrain::Rails.config.test_clock
       Minitest::Runnable.runnables.clear
     RUBY
     lines = out.lines.map(&:chomp)
@@ -277,7 +278,9 @@ class RailsAppTest < Minitest::Test
     assert_equal "200", lines[1]
     port = lines[3]
     refute_equal @upstream.port.to_s, port
-    assert_equal "#{port},test", lines[2]
+    # The server runs on the test clock: the proxy sends it a moved Time.now.
+    assert_equal "#{port},test,1", lines[2]
+    assert_equal "true", lines[4]
     # Without a shared database, cybertrain's own test database is migrated first.
     assert_equal ["#{File.realpath(File.join(APP, "app/ctrain"))} db migrate env=test"], File.readlines(@log, chomp: true)
   end
