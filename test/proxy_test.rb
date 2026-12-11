@@ -1,6 +1,8 @@
 require_relative "test_helper"
+require "active_support/testing/time_helpers"
 
 class ProxyTest < Minitest::Test
+  include ActiveSupport::Testing::TimeHelpers
   def setup
     @upstream = CybertrainRailsTest::Upstream.new
     @config = CybertrainRailsTest.config_for(@upstream.port)
@@ -247,4 +249,60 @@ class ProxyTest < Minitest::Test
     assert_equal 503, response[0]
     assert_match(/line break/, CybertrainRailsTest.body_of(response))
   end
+
+  # CYBERTRAIN_ROUTES=off: the route passes the request on before anything
+  # else, the server is never asked.
+  def test_routes_off_pass_to_the_next_route
+    @config.routes_enabled = false
+    supervisor = Object.new
+    def supervisor.ensure_running = raise("not asked")
+    proxy = Cybertrain::Rails::Proxy.new(config: @config, supervisor: supervisor)
+    status, headers, body = proxy.call(Rack::MockRequest.env_for("http://rails.example/x"))
+    assert_equal [404, { "x-cascade" => "pass" }, []], [status, headers, body]
+    assert_predicate @upstream.hits, :empty?
+  end
+
+  def test_routes_enabled_reads_cybertrain_routes
+    previous = ENV.fetch("CYBERTRAIN_ROUTES", nil)
+    { "off" => false, "0" => false, "false" => false, "OFF" => false, "on" => true, "1" => true, "" => true,
+      nil => true }.each do |value, expected|
+      ENV["CYBERTRAIN_ROUTES"] = value
+      assert_equal expected, Cybertrain::Rails::Configuration.new.routes_enabled?, value.inspect
+    end
+  ensure
+    ENV["CYBERTRAIN_ROUTES"] = previous
+  end
+
+  # travel_to and freeze_time move Time.now, not the system clock: the
+  # moved time goes upstream, in seconds since the epoch.
+  def test_test_clock_sends_the_time_a_test_travelled_to
+    @config.test_clock = true
+    _response, seen = echo("/x")
+    assert_nil seen["headers"]["x-cybertrain-test-time"]
+    travel_to(Time.utc(2001, 2, 3, 4, 5, 6)) do
+      _response, seen = echo("/x")
+      assert_equal Time.utc(2001, 2, 3, 4, 5, 6).to_i.to_s, seen["headers"]["x-cybertrain-test-time"]
+    end
+    freeze_time do
+      sleep 0.01
+      _response, seen = echo("/x")
+      assert_nil seen["headers"]["x-cybertrain-test-time"], "less than a second off is the real time"
+    end
+  end
+
+  def test_test_clock_off_sends_no_time
+    travel_to(Time.utc(2001, 2, 3)) do
+      _response, seen = echo("/x")
+      assert_nil seen["headers"]["x-cybertrain-test-time"]
+    end
+  end
+
+  def test_a_test_time_the_browser_sent_is_dropped
+    [false, true].each do |clock|
+      @config.test_clock = clock
+      _response, seen = echo("/x", headers: { "HTTP_X_CYBERTRAIN_TEST_TIME" => "1" })
+      assert_nil seen["headers"]["x-cybertrain-test-time"], "test_clock: #{clock}"
+    end
+  end
+
 end

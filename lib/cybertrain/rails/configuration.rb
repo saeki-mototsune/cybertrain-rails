@@ -81,6 +81,18 @@ module Cybertrain
       # safe to answer twice: after a timeout the server may have processed
       # the one it was sent.
       attr_accessor :on_unreachable
+      # Whether the `cybertrain` routes answer. Off (CYBERTRAIN_ROUTES=off,
+      # 0 or false), each of them passes the request on (X-Cascade: pass)
+      # before anything else, so a Rails route drawn after it answers: the
+      # controller the cybertrain application replaced, kept for comparison.
+      # Cybertrain::Rails::TestHelper then starts no server, and the RSpec
+      # tag `cybertrain: true` changes nothing (transactions stay on).
+      attr_accessor :routes_enabled
+      # Set by Cybertrain::Rails::TestHelper.start_server, which starts the
+      # server with CYBERTRAIN_TEST_CLOCK=1: while Time.now is moved
+      # (travel_to, freeze_time), the proxy sends it upstream as
+      # X-Cybertrain-Test-Time, and the request runs at that time there.
+      attr_accessor :test_clock
 
       def initialize
         @root = "app/ctrain"
@@ -100,6 +112,22 @@ module Cybertrain
         @schema_after_migrate = true
         @forward_headers = {}
         @on_unreachable = nil
+        @routes_enabled = Configuration.flag(ENV.fetch("CYBERTRAIN_ROUTES", nil), default: true)
+        @test_clock = false
+      end
+
+      # A setting read from the environment: off, 0, false and no turn it
+      # off, on, 1, true and yes on, anything else (or nothing) is default.
+      def self.flag(value, default:)
+        case value.to_s.strip.downcase
+        when "off", "0", "false", "no" then false
+        when "on", "1", "true", "yes" then true
+        else default
+        end
+      end
+
+      def routes_enabled?
+        routes_enabled ? true : false
       end
 
       # The application directory as an absolute Pathname.

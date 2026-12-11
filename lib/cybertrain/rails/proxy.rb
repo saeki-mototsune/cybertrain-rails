@@ -22,6 +22,9 @@ module Cybertrain
     # Outside one (a bare Rack stack) it answers a plain-text 502 or 503.
     # config.on_unreachable answers in their place (an API's own JSON
     # error, or X-Cascade: pass to let the next Rails route answer).
+    #
+    # With config.routes_enabled off (CYBERTRAIN_ROUTES=off) every request
+    # is passed to the next Rails route at once, the server never asked.
     class Proxy
       # Hop-by-hop headers (RFC 9110 7.6.1), never forwarded either way.
       HOP_BY_HOP = %w[
@@ -39,6 +42,9 @@ module Cybertrain
       # Rack server writing them to the client.
       QUEUE_DEPTH = 16
 
+      # The header that carries the test clock (config.test_clock).
+      TEST_TIME_HEADER = "x-cybertrain-test-time"
+
       attr_reader :strip_prefix
 
       def initialize(config:, supervisor: nil, strip_prefix: nil)
@@ -48,6 +54,10 @@ module Cybertrain
       end
 
       def call(env)
+        # Routes switched off (CYBERTRAIN_ROUTES=off): Rails' router tries
+        # the routes drawn after this one.
+        return [404, { "x-cascade" => "pass" }, []] unless @config.routes_enabled?
+
         request_class = METHODS[env["REQUEST_METHOD"]]
         return error(405, "cybertrain-rails does not forward #{env["REQUEST_METHOD"]}") unless request_class
 
@@ -117,6 +127,7 @@ module Cybertrain
         request_id = env["action_dispatch.request_id"]
         headers["x-request-id"] ||= request_id if present?(request_id)
         add_forward_headers(headers, env)
+        add_test_time(headers)
         headers
       end
 
@@ -142,6 +153,21 @@ module Cybertrain
 
           headers[key] = text
         end
+      end
+
+      # The test clock: a browser's header of that name never reaches the
+      # server; with config.test_clock on and Time.now moved a second or
+      # more away from the system clock (ActiveSupport's travel_to and
+      # freeze_time stub Time.now, not the system clock), Rails' time is
+      # sent, in whole seconds since the epoch.
+      def add_test_time(headers)
+        headers.delete(TEST_TIME_HEADER)
+        return unless @config.test_clock
+
+        now = Time.now
+        return if (now.to_f - Process.clock_gettime(Process::CLOCK_REALTIME)).abs < 1
+
+        headers[TEST_TIME_HEADER] = now.to_i.to_s
       end
 
       def rails_request(env)

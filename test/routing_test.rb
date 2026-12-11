@@ -99,4 +99,19 @@ class RoutingTest < Minitest::Test
   def test_needs_a_path_or_a_block
     assert_raises(ArgumentError) { draw { cybertrain } }
   end
+
+  # The comparison run: with the routes off, the Rails route drawn after
+  # the cybertrain one answers.
+  def test_routes_off_let_a_later_rails_route_answer
+    routes = draw do
+      cybertrain "/reports"
+      get "/reports", to: "routing_test/pages#show"
+    end
+    assert_equal "/reports", get(routes, "/reports")[1]["path"]
+    Cybertrain::Rails.config.routes_enabled = false
+    status, seen, body = get(routes, "/reports")
+    assert_equal [200, nil, "rails"], [status, seen, body]
+    assert_equal 404, get(routes, "/reports/1")[0]
+  end
+
 end
