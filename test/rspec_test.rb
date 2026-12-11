@@ -53,6 +53,14 @@ class RSpecTest < Minitest::Test
     assert_equal [["kept"]], query("SELECT name FROM categories")
   end
 
+  # A file run on its own does not depend on another file having started
+  # the server.
+  def test_a_spec_file_runs_alone
+    out, status = rspec("spec/requests/plain_spec.rb")
+    assert status.success?, out
+    assert_match(/4 examples, 0 failures/, out)
+  end
+
   def test_routes_off_leave_the_tag_without_effect
     out, status = rspec("spec/off", env: { "CYBERTRAIN_ROUTES" => "off" })
     assert status.success?, out

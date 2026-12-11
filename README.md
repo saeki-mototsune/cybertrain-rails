@@ -523,8 +523,23 @@ Rails' handling of the request, which no longer happens:
   (check their effect, a row in `cybertrain_jobs` for instance, or test them
   with `cybertrain test`).
 
-Run those only against Rails' controller (leave them untagged, or skip them
-under the tag).
+Leaving such an example untagged does not send it to Rails' controller:
+while the routes are on, the request still goes to cybertrain (the tag only
+starts the server and turns the transaction off). Run them only in the
+comparison run, with the routes off, and skip them otherwise:
+
+```ruby
+# spec/rails_helper.rb
+RSpec.configure do |config|
+  config.filter_run_excluding rails_only: true if Cybertrain::Rails.config.routes_enabled?
+end
+
+# spec/requests/articles_spec.rb
+it "assigns the articles", rails_only: true do
+  get articles_path
+  expect(assigns(:articles)).to eq([articles(:one)])
+end
+```
 
 ## Rake tasks
 

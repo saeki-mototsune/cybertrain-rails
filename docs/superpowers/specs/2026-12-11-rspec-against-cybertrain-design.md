@@ -64,7 +64,7 @@ require "cybertrain/rails/rspec"
   forgery protection を切る（`cybertrain test` と同じ規則、Rails の test 環境と同じ）。
 - **test 環境で時計を外から合わせる**: `CYBERTRAIN_ENV=test` かつ
   `CYBERTRAIN_TEST_CLOCK=1` のときだけ、リクエストヘッダ
-  `X-Cybertrain-Test-Time: <エポックからのマイクロ秒>` があればそのリクエストの間
+  `X-Cybertrain-Test-Time: <エポックからの秒（整数）>` があればそのリクエストの間
   `Clock.travel_during` で時計をその時刻にする（無ければ実時間）。
   本番・開発では一切読まない。
 

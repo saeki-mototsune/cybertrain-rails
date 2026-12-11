@@ -165,9 +165,14 @@ module Cybertrain
         return unless @config.test_clock
 
         now = Time.now
-        return if (now.to_f - Process.clock_gettime(Process::CLOCK_REALTIME)).abs < 1
+        return if (now.to_f - real_time).abs < 1
 
         headers[TEST_TIME_HEADER] = now.to_i.to_s
+      end
+
+      # The system clock, which travel_to and freeze_time leave alone.
+      def real_time
+        Process.clock_gettime(Process::CLOCK_REALTIME)
       end
 
       def rails_request(env)

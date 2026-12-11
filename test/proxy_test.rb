@@ -283,10 +283,16 @@ class ProxyTest < Minitest::Test
       _response, seen = echo("/x")
       assert_equal Time.utc(2001, 2, 3, 4, 5, 6).to_i.to_s, seen["headers"]["x-cybertrain-test-time"]
     end
+    # Less than a second off is the real time; the system clock is stubbed,
+    # so where freeze_time truncated the fraction does not matter.
     freeze_time do
-      sleep 0.01
+      system_clock = Time.now.to_f + 0.99
+      @proxy.define_singleton_method(:real_time) { system_clock }
       _response, seen = echo("/x")
       assert_nil seen["headers"]["x-cybertrain-test-time"], "less than a second off is the real time"
+      system_clock = Time.now.to_f + 1.01
+      _response, seen = echo("/x")
+      assert_equal Time.now.to_i.to_s, seen["headers"]["x-cybertrain-test-time"]
     end
   end
 

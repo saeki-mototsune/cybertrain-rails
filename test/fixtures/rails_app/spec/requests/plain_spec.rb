@@ -6,6 +6,9 @@ RSpec.describe "An untagged group", type: :request do
     expect(Article.pluck(:title)).to eq(["from a fixture"])
     Article.create!(title: "rolled back")
     expect(Article.count).to eq(2)
+    # Started here too, so the file runs alone: start_server leaves the
+    # example's transaction as it is.
+    Cybertrain::Rails::TestHelper.start_server
     expect(server_sees["articles"]).to eq(["from a fixture"])
   end
 
