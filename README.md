@@ -395,8 +395,15 @@ which can take minutes; the wait allows 10.
 
 cybertrain is another process with its own connection, so it sees only
 committed rows: including the module turns off transactional tests for
-that class. Fixtures are then loaded and committed before each test; rows a
-test creates stay, so clean them up or rely on fixtures.
+that class. Fixtures are then loaded and committed before each test, and
+after it every row of every table is deleted (`clean_database!`, below),
+so what one test created does not reach the next.
+
+cybertrain's test server leaves forgery protection off unless
+`config/app.rb` assigns `csrf`, as Rails' test environment does, so a
+`post` without a token is not a 403. A cybertrain release from before that
+change checks the token there: add `c.csrf = false if c.test?` to
+`config/app.rb`.
 
 To test what the application does while the server is down (the 502, or
 what `config.cybertrain.on_unreachable` answers), run the requests inside
@@ -423,6 +430,116 @@ requests fail during the block too (Rails' default, processes, is fine).
 
 In Rails' test environment `ctrain:migrate` and the server run from
 source with `CYBERTRAIN_ENV=test`, as in development.
+
+### Cleaning up
+
+After each test that includes the module (and each RSpec example tagged
+`cybertrain: true`), `Cybertrain::Rails::TestHelper.clean_database!` deletes
+every row of every table of `ActiveRecord::Base`'s database, with foreign
+keys unchecked meanwhile, except `schema_migrations`,
+`ar_internal_metadata` and cybertrain's own `cybertrain_*` tables (its jobs
+and cache, which the running server uses). Rows are deleted, not
+truncated; fixtures are inserted again before the next test, transactional
+or not.
+
+```ruby
+# test/test_helper.rb or spec/rails_helper.rb
+Cybertrain::Rails::TestHelper.keep_tables = %w[countries]  # reference data a migration filled
+Cybertrain::Rails::TestHelper.cleanup = nil                # you clean up yourself (DatabaseCleaner)
+```
+
+With `cleanup = nil` nothing is deleted; the tests still run outside
+transactions, so a DatabaseCleaner set up for them must use `:deletion` or
+`:truncation`, not `:transaction`. Only `ActiveRecord::Base`'s database is
+cleaned: with several, clean the others yourself.
+
+### RSpec
+
+The request and system specs written for a Rails controller can run,
+unchanged, against the cybertrain application that replaced it.
+
+```ruby
+# spec/rails_helper.rb
+require "rspec/rails"
+require "cybertrain/rails/rspec"
+
+RSpec.configure do |config|
+  # The specs of the rewritten feature, tagged without editing them.
+  config.define_derived_metadata(file_path: %r{/spec/(requests|system)/articles}) do |metadata|
+    metadata[:cybertrain] = true
+  end
+end
+```
+
+or tag a group or an example yourself (`describe "Articles", cybertrain:
+true`). A tagged example starts the server first (once for the process, as
+above), runs outside rspec-rails' transaction, so the rows it creates,
+FactoryBot's included, are committed and cybertrain sees them, and is
+cleaned up after. Untagged examples keep `use_transactional_fixtures`.
+Any spec type works: request specs, and system and feature specs, whose
+browser goes through Rails' (Capybara's) server and from there to
+cybertrain.
+
+To compare the two implementations, keep the Rails route after the
+cybertrain one and run the same specs twice:
+
+```ruby
+# config/routes.rb
+cybertrain "/articles"
+resources :articles   # the controller it replaced
+```
+
+```sh
+CYBERTRAIN_ROUTES=off bundle exec rspec spec/requests/articles_spec.rb   # Rails' controller
+bundle exec rspec spec/requests/articles_spec.rb                         # cybertrain
+```
+
+`CYBERTRAIN_ROUTES=off` (or `0`, `false`; `config.cybertrain.routes_enabled
+= false`) turns every `cybertrain` route into a pass to the routes drawn
+after it, before anything else: no server is started, the tag changes
+nothing (transactions stay on, nothing is cleaned up), and a module
+included in a Minitest class does nothing either. With no later route, a
+path is Rails' 404. The switch works outside tests too, in development.
+
+Time helpers reach the server. The test server is started with
+`CYBERTRAIN_TEST_CLOCK=1`, and while `travel_to` or `freeze_time` has moved
+`Time.now` a second or more from the system clock, the proxy sends it as
+`X-Cybertrain-Test-Time` (seconds since the epoch) and cybertrain handles
+that request at that time, to the second. The header is read only by a
+server in the test environment with that variable set (cybertrain refuses
+the variable elsewhere), and the proxy drops a header of that name that the
+browser sent. The clock is the server's, so it is moved for one request at
+a time: parallel workers each have a server of their own.
+
+Some expectations cannot pass against cybertrain, because they look inside
+Rails' handling of the request, which no longer happens:
+
+- `assigns`, `render_template`, `expect_any_instance_of(ArticlesController)`
+  and other expectations on the controller;
+- `session[...]` in a request spec: cybertrain has its own session cookie
+  (the response's cookies and what the pages show can be checked);
+- `ActionMailer::Base.deliveries`, `have_enqueued_job`, `have_enqueued_mail`
+  for mail cybertrain sends and jobs it enqueues: they happen in its process
+  (check their effect, a row in `cybertrain_jobs` for instance, or test them
+  with `cybertrain test`).
+
+Leaving such an example untagged does not send it to Rails' controller:
+while the routes are on, the request still goes to cybertrain (the tag only
+starts the server and turns the transaction off). Run them only in the
+comparison run, with the routes off, and skip them otherwise:
+
+```ruby
+# spec/rails_helper.rb
+RSpec.configure do |config|
+  config.filter_run_excluding rails_only: true if Cybertrain::Rails.config.routes_enabled?
+end
+
+# spec/requests/articles_spec.rb
+it "assigns the articles", rails_only: true do
+  get articles_path
+  expect(assigns(:articles)).to eq([articles(:one)])
+end
+```
 
 ## Rake tasks
 
@@ -455,6 +572,10 @@ In `config/initializers/cybertrain.rb` or `config/application.rb`:
 | `config.cybertrain.schema_after_migrate` | `true` | with a shared database, `db:migrate` and `db:rollback` run `ctrain:schema` in development |
 | `config.cybertrain.forward_headers` | `{}` | headers Rails computes for each forwarded request (see "Signed-in users") |
 | `config.cybertrain.on_unreachable` | `nil` | answers a request the server did not take, in place of the 502/503 error (see "Development") |
+| `config.cybertrain.routes_enabled` | `CYBERTRAIN_ROUTES` (`off`, `0`, `false`: off), else `true` | off, each `cybertrain` route passes the request to the routes drawn after it (see "RSpec") |
+| `config.cybertrain.test_clock` | `false` (`true` once tests start the server) | send a moved `Time.now` as `X-Cybertrain-Test-Time` |
+| `Cybertrain::Rails::TestHelper.cleanup` | `:deletion` | after each test that used the server; `nil`: none (see "Cleaning up") |
+| `Cybertrain::Rails::TestHelper.keep_tables` | `[]` | tables the cleanup leaves as they are |
 
 ## What the proxy does
 
@@ -469,6 +590,8 @@ In `config/initializers/cybertrain.rb` or `config/application.rb`:
   does not answer within `boot_timeout` (inside Rails, by raising
   `BadGateway` or `Unavailable`; see "Development"), or what
   `config.cybertrain.on_unreachable` returns.
+- Drops a browser's `X-Cybertrain-Test-Time`; sends Rails' moved clock in
+  it in tests ("RSpec").
 - Keeps Zeitwerk out of `app/ctrain`: its Ruby is cybertrain's, not Rails'.
 
 ## Not in this version
@@ -488,5 +611,5 @@ bundle exec rake test
 ```
 
 They need `railties`, `actionpack`, `activerecord`, `sqlite3`, `rack`,
-`webrick` and `puma`, and use a stand-in server and a stand-in `cybertrain`
-command, not Spinel.
+`webrick`, `puma`, `rspec-rails` and `capybara`, and use a stand-in server
+and a stand-in `cybertrain` command, not Spinel.
