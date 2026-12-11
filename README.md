@@ -404,7 +404,6 @@ cybertrain's test server leaves forgery protection off unless
 `post` without a token is not a 403. A cybertrain release from before that
 change checks the token there: add `c.csrf = false if c.test?` to
 `config/app.rb`.
-<!-- TODO: name the first cybertrain release with the test-environment CSRF default and X-Cybertrain-Test-Time. -->
 
 To test what the application does while the server is down (the 502, or
 what `config.cybertrain.on_unreachable` answers), run the requests inside
