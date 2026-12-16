@@ -36,8 +36,8 @@ module Cybertrain
         @supervisor ||= Supervisor.new(config, logger: logger)
       end
 
-      def proxy(strip_prefix: nil)
-        Proxy.new(config: config, supervisor: supervisor, strip_prefix: strip_prefix)
+      def proxy(strip_prefix: nil, etag: false)
+        Proxy.new(config: config, supervisor: supervisor, strip_prefix: strip_prefix, etag: etag)
       end
 
       # Variables Bundler sets or rewrites when it loads, besides every

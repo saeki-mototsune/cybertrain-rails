@@ -100,6 +100,27 @@ class RoutingTest < Minitest::Test
     assert_raises(ArgumentError) { draw { cybertrain } }
   end
 
+  def etag_of(routes, path)
+    app = Rack::ConditionalGet.new(Rack::ETag.new(routes, "no-cache"))
+    Rack::MockRequest.new(app).get(path).headers["etag"]
+  end
+
+  def test_etag_on_one_route_or_all_of_them
+    assert etag_of(draw { cybertrain { get "/fixed", etag: true } }, "/fixed")
+    assert_nil etag_of(draw { cybertrain { get "/fixed" } }, "/fixed")
+    assert etag_of(draw { cybertrain "/fixed", etag: true }, "/fixed")
+    assert etag_of(draw { cybertrain(etag: true) { all "/fixed" } }, "/fixed")
+    assert_nil etag_of(draw { cybertrain(etag: true) { get "/fixed", etag: false } }, "/fixed")
+    assert etag_of(draw { cybertrain { match "/fixed", via: :get, etag: 100 } }, "/fixed")
+  end
+
+  # etag: is the proxy's, not a default Rails puts in params.
+  def test_etag_is_not_a_route_default
+    routes = draw { cybertrain { get "/fixed", etag: true } }
+    route = routes.routes.find { |r| r.path.spec.to_s == "/fixed" }
+    refute route.defaults.key?(:etag)
+  end
+
   # The comparison run: with the routes off, the Rails route drawn after
   # the cybertrain one answers.
   def test_routes_off_let_a_later_rails_route_answer

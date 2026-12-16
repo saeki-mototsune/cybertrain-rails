@@ -69,6 +69,43 @@ class TestHelpTest < Minitest::Test
     assert_equal 200, status
     assert_raises(ArgumentError) { Cybertrain::Rails::TestHelper.server_unreachable }
   end
+
+  # assert_headers_match_rails, in a test class that has no setup (so the
+  # include starts no server): each request reaches the Rails route drawn
+  # after the cybertrain one, then cybertrain.
+  class Comparison
+    include Minitest::Assertions
+    include Cybertrain::Rails::TestHelper
+    attr_accessor :assertions, :response
+
+    def initialize(routes)
+      @routes = routes
+      self.assertions = 0
+    end
+
+    def get(path)
+      self.response = Rack::MockRequest.new(@routes).get(path)
+    end
+  end
+
+  def test_assert_headers_match_rails
+    rails = ->(_env) { [200, { "content-type" => "text/plain; charset=utf-8", "x-from" => "rails" }, ["fixed body"]] }
+    routes = ActionDispatch::Routing::RouteSet.new
+    routes.draw do
+      cybertrain { get "/fixed" }
+      get "/fixed", to: rails
+    end
+    @config.spawn = false
+    comparison = Comparison.new(routes)
+    error = assert_raises(Minitest::Assertion) { comparison.assert_headers_match_rails { comparison.get("/fixed") } }
+    assert_match(/x-from: Rails "rails", cybertrain none/, error.message)
+    # The response left is cybertrain's.
+    assert_equal "fixed body", comparison.response.body
+    assert_nil comparison.response.headers["x-from"]
+    assert @config.routes_enabled?
+    comparison.assert_headers_match_rails(ignore: ["X-From"]) { comparison.get("/fixed") }
+  end
+
 end
 
 # Cybertrain::Rails::TestHelper's cleanup after a test, on a SQLite

@@ -25,6 +25,16 @@ module Cybertrain
     #
     # With config.routes_enabled off (CYBERTRAIN_ROUTES=off) every request
     # is passed to the next Rails route at once, the server never asked.
+    #
+    # The response gets the headers Rails adds to a controller's
+    # (config.default_headers, below what the server sent itself). Its body
+    # is streamed, so Rack::ETag, which digests only an Array body, adds no
+    # ETag; with `etag:` (a route drawn with `etag: true`) a 200 or 201
+    # body of a known length up to config.etag_max_bytes (or the route's
+    # own limit) that is not an event stream and carries no ETag or
+    # Last-Modified is read whole into an Array first, so Rack::ETag and
+    # Rack::ConditionalGet give it the weak ETag and the 304 a controller's
+    # response gets.
     class Proxy
       # Hop-by-hop headers (RFC 9110 7.6.1), never forwarded either way.
       HOP_BY_HOP = %w[
@@ -45,12 +55,24 @@ module Cybertrain
       # The header that carries the test clock (config.test_clock).
       TEST_TIME_HEADER = "x-cybertrain-test-time"
 
-      attr_reader :strip_prefix
+      attr_reader :strip_prefix, :etag
 
-      def initialize(config:, supervisor: nil, strip_prefix: nil)
+      # etag: false (stream every body), true (read a body up to
+      # config.etag_max_bytes whole, for Rack::ETag) or a byte count (that
+      # limit instead).
+      def initialize(config:, supervisor: nil, strip_prefix: nil, etag: false)
         @config = config
         @supervisor = supervisor
         @strip_prefix = normalize_prefix(strip_prefix)
+        @etag = normalize_etag(etag)
+      end
+
+      # This proxy with another etag setting (a route's own `etag:`).
+      def with(etag:)
+        etag = normalize_etag(etag)
+        return self if etag == @etag
+
+        self.class.new(config: @config, supervisor: @supervisor, strip_prefix: @strip_prefix, etag: etag)
       end
 
       def call(env)
@@ -86,7 +108,8 @@ module Cybertrain
       # configuration, supervisor and logger this object holds.
       def inspect
         prefix = @strip_prefix ? ", without #{@strip_prefix}" : ""
-        "cybertrain (#{@config.host}:#{@config.port}#{prefix})"
+        etag = @etag ? ", etag" : ""
+        "cybertrain (#{@config.host}:#{@config.port}#{prefix}#{etag})"
       end
 
       # The path the cybertrain server receives, with the query string.
@@ -199,7 +222,14 @@ module Cybertrain
         kind, value = queue.pop
         case kind
         when :response
-          [value.code.to_i, response_headers(value), Body.new(queue, thread)]
+          status = value.code.to_i
+          headers = response_headers(value)
+          add_default_headers(headers)
+          if buffer_for_etag?(status, headers)
+            [status, headers, read_whole_body(queue, thread)]
+          else
+            [status, headers, Body.new(queue, thread)]
+          end
         when :error
           thread.join
           raise BadGateway, "cybertrain is not answering on #{@config.host}:#{@config.port}: " \
@@ -294,6 +324,62 @@ module Cybertrain
         # The body is re-chunked by the Rack server; a length the upstream
         # sent still matches, since the bytes are passed through unchanged.
         headers
+      end
+
+      # config.default_headers (Rails' for a controller's response), for
+      # each name the server did not send.
+      def add_default_headers(headers)
+        @config.resolved_default_headers.each do |name, value|
+          headers[name] = value unless headers.key?(name)
+        end
+      end
+
+      # Whether to read the body whole for Rack::ETag: what Rack::ETag
+      # would digest (a 200 or 201 without an ETag or Last-Modified of its
+      # own), with a Content-Length within the limit, and no event stream.
+      # A body of unknown length (chunked) is streamed: it may never end.
+      def buffer_for_etag?(status, headers)
+        return false unless @etag
+        return false unless [200, 201].include?(status)
+        return false if headers.key?("etag") || headers.key?("last-modified")
+        return false if headers["content-type"].to_s.downcase.start_with?("text/event-stream")
+
+        length = headers["content-length"].to_s
+        return false unless length.match?(/\A\d+\z/)
+
+        limit = @etag == true ? @config.etag_max_bytes.to_i : @etag
+        length.to_i <= limit
+      end
+
+      # The body as an Array of its chunks. A server that fails part way
+      # through is a BadGateway, as one that fails before the headers: none
+      # of the response has reached the client yet.
+      def read_whole_body(queue, thread)
+        chunks = []
+        loop do
+          kind, value = queue.pop
+          case kind
+          when :chunk then chunks << value
+          when :error
+            thread.join
+            raise BadGateway, "cybertrain failed while sending the response: #{value.class}: #{value.message}"
+          else break
+          end
+        end
+        thread.join
+        chunks
+      end
+
+      def normalize_etag(etag)
+        case etag
+        when nil, false then false
+        when true then true
+        when Integer
+          raise ArgumentError, "etag: takes true or a byte count, not #{etag}" if etag.negative?
+
+          etag
+        else raise ArgumentError, "etag: takes true or a byte count, not #{etag.inspect}"
+        end
       end
 
       def drop_hop_by_hop(headers)
