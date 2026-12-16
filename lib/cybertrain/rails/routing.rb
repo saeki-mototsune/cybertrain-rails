@@ -14,15 +14,24 @@ module Cybertrain
     #
     #     # an API whose cybertrain routes are written without the prefix
     #     cybertrain "/api/v2", strip_prefix: true
+    #
+    #     # an ETag and 304s as a controller's response gets (Rack::ETag)
+    #     cybertrain do
+    #       get "/api/v1/rates", etag: true
+    #     end
     #   end
+    #
+    # `etag: true` (on `cybertrain` itself, for all its routes, or on one
+    # route of the block) reads a small body whole so Rack::ETag can digest
+    # it; see Proxy. `etag: 50_000` sets the route's own limit in bytes.
     #
     # Each route is an ordinary Rails route whose endpoint is the proxy, so
     # it takes part in `bin/rails routes`, `scope`, `constraints` and the
     # path helpers (`reports_path`) like any other.
     module Routing
-      def cybertrain(path = nil, via: :all, strip_prefix: false, as: nil, **options, &block)
+      def cybertrain(path = nil, via: :all, strip_prefix: false, as: nil, etag: false, **options, &block)
         prefix = strip_prefix ? Routing.join_paths(@scope[:path].to_s, path.to_s) : nil
-        proxy = Cybertrain::Rails.proxy(strip_prefix: prefix)
+        proxy = Cybertrain::Rails.proxy(strip_prefix: prefix, etag: etag)
 
         if block
           dsl = DSL.new(self, proxy)
@@ -89,7 +98,8 @@ module Cybertrain
         "/#{[scope_path, path].join("/").split("/").reject(&:empty?).join("/")}"
       end
 
-      # The block form: each verb draws a route to the proxy.
+      # The block form: each verb draws a route to the proxy (with its own
+      # `etag:` when given one).
       class DSL
         def initialize(mapper, proxy)
           @mapper = mapper
@@ -97,20 +107,21 @@ module Cybertrain
         end
 
         %i[get post put patch delete options].each do |verb|
-          define_method(verb) do |path, **options|
-            @mapper.match(path, to: @proxy, via: verb, format: false, **options)
+          define_method(verb) do |path, etag: nil, **options|
+            @mapper.match(path, to: proxy_for(etag), via: verb, format: false, **options)
           end
         end
 
-        def match(path, via: :all, **options)
-          @mapper.match(path, to: @proxy, via: via, format: false, **options)
+        def match(path, via: :all, etag: nil, **options)
+          @mapper.match(path, to: proxy_for(etag), via: via, format: false, **options)
         end
 
         # Everything under path (path itself included).
-        def all(path, **options)
+        def all(path, etag: nil, **options)
+          proxy = proxy_for(etag)
           normalized = Routing.chomp_slashes(path.to_s)
-          @mapper.match(normalized.empty? ? "/" : normalized, to: @proxy, via: :all, format: false, **options)
-          @mapper.match("#{normalized}/*ctrain_path", to: @proxy, via: :all, format: false)
+          @mapper.match(normalized.empty? ? "/" : normalized, to: proxy, via: :all, format: false, **options)
+          @mapper.match("#{normalized}/*ctrain_path", to: proxy, via: :all, format: false)
         end
 
         def scope(*args, &block)
@@ -119,6 +130,12 @@ module Cybertrain
 
         def constraints(*args, &block)
           @mapper.constraints(*args) { instance_exec(&block) }
+        end
+
+        private
+
+        def proxy_for(etag)
+          etag.nil? ? @proxy : @proxy.with(etag: etag)
         end
       end
     end

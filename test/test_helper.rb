@@ -76,6 +76,17 @@ module CybertrainRailsTest
           end
           writer.close
         end
+      when "/fixed"
+        # The same bytes each time, with a Content-Length.
+        res["content-type"] = "text/plain; charset=utf-8"
+        res.body = "fixed body"
+      when "/fixed-chunked"
+        res["content-type"] = "text/plain; charset=utf-8"
+        res.chunked = true
+        res.body = "fixed body"
+      when "/tagged"
+        res["etag"] = '"v1"'
+        res.body = "fixed body"
       when "/redirect"
         res.status = 303
         res["location"] = "/articles/1"

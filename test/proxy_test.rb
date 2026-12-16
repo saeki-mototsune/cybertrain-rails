@@ -1,5 +1,6 @@
 require_relative "test_helper"
 require "active_support/testing/time_helpers"
+require "digest/sha2"
 
 class ProxyTest < Minitest::Test
   include ActiveSupport::Testing::TimeHelpers
@@ -294,6 +295,94 @@ class ProxyTest < Minitest::Test
       _response, seen = echo("/x")
       assert_equal Time.now.to_i.to_s, seen["headers"]["x-cybertrain-test-time"]
     end
+  end
+
+  # Rails' default headers (config.default_headers), for the names the
+  # server did not send.
+  def test_default_headers_fill_in_what_the_server_did_not_send
+    @config.default_headers = { "X-Frame-Options" => "DENY", "X-Upstream" => "no", "X-None" => nil }
+    response = call("/x")
+    assert_equal "DENY", response[1]["x-frame-options"]
+    assert_equal "yes", response[1]["x-upstream"]
+    refute response[1].key?("x-none")
+    refute response[1].key?("X-Frame-Options")
+  end
+
+  def test_default_headers_off
+    @config.default_headers = false
+    response = call("/x")
+    refute response[1].key?("x-frame-options")
+  end
+
+  # Outside a Rails application true has no headers to add.
+  def test_default_headers_of_no_rails_application
+    skip "a Rails application is loaded" if defined?(::Rails.application) && ::Rails.application
+    assert_equal({}, @config.resolved_default_headers)
+  end
+
+  def etag_app(proxy)
+    # Rails' order: ConditionalGet outside ETag (no_cache_control "no-cache").
+    Rack::MockRequest.new(Rack::ConditionalGet.new(Rack::ETag.new(proxy, "no-cache")))
+  end
+
+  def test_etag_gives_the_weak_etag_and_the_304_a_controller_gets
+    app = etag_app(Cybertrain::Rails::Proxy.new(config: @config, etag: true))
+    response = app.get("/fixed")
+    expected = %(W/"#{Digest::SHA256.hexdigest("fixed body")[0, 32]}")
+    assert_equal 200, response.status
+    assert_equal "fixed body", response.body
+    assert_equal expected, response.headers["etag"]
+    assert_equal "max-age=0, private, must-revalidate", response.headers["cache-control"]
+    fresh = app.get("/fixed", "HTTP_IF_NONE_MATCH" => expected)
+    assert_equal 304, fresh.status
+    assert_equal "", fresh.body
+    assert_equal 200, app.get("/fixed", "HTTP_IF_NONE_MATCH" => 'W/"other"').status
+  end
+
+  def test_without_etag_the_body_is_streamed_and_gets_none
+    response = call("/fixed")
+    assert_kind_of Cybertrain::Rails::Proxy::Body, response[2]
+    CybertrainRailsTest.body_of(response)
+    plain = etag_app(@proxy).get("/fixed")
+    assert_nil plain.headers["etag"]
+    assert_equal "no-cache", plain.headers["cache-control"]
+  end
+
+  def test_etag_reads_the_body_into_an_array
+    proxy = Cybertrain::Rails::Proxy.new(config: @config, etag: true)
+    response = proxy.call(Rack::MockRequest.env_for("http://rails.example/fixed"))
+    assert_equal ["fixed body"], response[2]
+  end
+
+  # Streamed as without etag: a body over the limit, of unknown length, an
+  # event stream, or one the server gave its own ETag.
+  def test_etag_streams_what_it_should_not_read_whole
+    @config.etag_max_bytes = 5
+    proxy = Cybertrain::Rails::Proxy.new(config: @config, etag: true)
+    %w[/fixed /fixed-chunked /stream /tagged].each do |path|
+      @config.etag_max_bytes = 1024 unless path == "/fixed"
+      response = proxy.call(Rack::MockRequest.env_for("http://rails.example#{path}"))
+      assert_kind_of Cybertrain::Rails::Proxy::Body, response[2], path
+      CybertrainRailsTest.body_of(response)
+    end
+    tagged = etag_app(proxy).get("/tagged")
+    assert_equal '"v1"', tagged.headers["etag"]
+  end
+
+  def test_a_route_limit_overrides_the_setting
+    small = Cybertrain::Rails::Proxy.new(config: @config, etag: 5)
+    exact = Cybertrain::Rails::Proxy.new(config: @config, etag: "fixed body".bytesize)
+    assert_nil etag_app(small).get("/fixed").headers["etag"]
+    refute_nil etag_app(exact).get("/fixed").headers["etag"]
+  end
+
+  def test_etag_takes_true_or_a_byte_count
+    assert_raises(ArgumentError) { Cybertrain::Rails::Proxy.new(config: @config, etag: "yes") }
+    assert_raises(ArgumentError) { Cybertrain::Rails::Proxy.new(config: @config, etag: -1) }
+    assert_same @proxy, @proxy.with(etag: false)
+    tagged = @proxy.with(etag: true)
+    assert tagged.etag
+    assert_equal "cybertrain (127.0.0.1:#{@upstream.port}, etag)", tagged.inspect
   end
 
   def test_test_clock_off_sends_no_time

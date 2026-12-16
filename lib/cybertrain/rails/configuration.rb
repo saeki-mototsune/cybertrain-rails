@@ -93,6 +93,18 @@ module Cybertrain
       # (travel_to, freeze_time), the proxy sends it upstream as
       # X-Cybertrain-Test-Time, and the request runs at that time there.
       attr_accessor :test_clock
+      # The headers a Rails controller's response gets on top of its own
+      # (config.action_dispatch.default_headers: X-Frame-Options,
+      # Referrer-Policy...), added to each proxied response for every name
+      # the cybertrain server did not send itself (names compared without
+      # case), so the response looks like one a controller rendered.
+      # true (the default): the Rails application's, read on each request;
+      # a Hash: these instead; false or nil: none.
+      attr_accessor :default_headers
+      # The largest body, in bytes, a route drawn with `etag: true` reads
+      # whole so Rack::ETag can digest it (`etag: 10_000` on the route sets
+      # its own limit). A larger one is streamed, without an ETag.
+      attr_accessor :etag_max_bytes
 
       def initialize
         @root = "app/ctrain"
@@ -114,6 +126,8 @@ module Cybertrain
         @on_unreachable = nil
         @routes_enabled = Configuration.flag(ENV.fetch("CYBERTRAIN_ROUTES", nil), default: true)
         @test_clock = false
+        @default_headers = true
+        @etag_max_bytes = 1024 * 1024
       end
 
       # A setting read from the environment: off, 0, false and no turn it
@@ -128,6 +142,22 @@ module Cybertrain
 
       def routes_enabled?
         routes_enabled ? true : false
+      end
+
+      # default_headers as {lowercase name => value}: the Rails
+      # application's (config.action_dispatch.default_headers) for true, {}
+      # outside a Rails application or with the setting off. A nil value
+      # adds no header.
+      def resolved_default_headers
+        source = case default_headers
+                 when true then rails_default_headers
+                 when Hash then default_headers
+                 end
+        return {} unless source.respond_to?(:each_pair)
+
+        source.each_pair.with_object({}) do |(name, value), result|
+          result[name.to_s.downcase] = value.to_s unless value.nil?
+        end
       end
 
       # The application directory as an absolute Pathname.
@@ -265,6 +295,15 @@ module Cybertrain
         # cybertrain takes exact names only: skip regexps, IP ranges and
         # ".example.com" (subdomain) entries.
         Array(rails_hosts).grep(String).reject { |h| h.start_with?(".") || h.empty? }.uniq
+      end
+
+      def rails_default_headers
+        return nil unless defined?(::Rails.application) && ::Rails.application
+
+        config = ::Rails.application.config
+        config.respond_to?(:action_dispatch) ? config.action_dispatch.default_headers : nil
+      rescue NoMethodError
+        nil
       end
 
       def rails_env

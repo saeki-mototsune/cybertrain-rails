@@ -48,6 +48,13 @@ module Cybertrain
     #     get articles_path
     #     assert_response :bad_gateway
     #   end
+    #
+    # Whether a cybertrain route answers with the headers the Rails
+    # controller it replaced did (the controller's route drawn after the
+    # cybertrain one) is checked by assert_headers_match_rails, which sends
+    # the request to each:
+    #
+    #   assert_headers_match_rails { get "/api/v1/rates" }
     module TestHelper
       extend ActiveSupport::Concern
 
@@ -68,6 +75,26 @@ module Cybertrain
       KEPT_PATTERN = /\Acybertrain_/
 
       CLEANUPS = [:deletion, nil].freeze
+
+      # Headers header_mismatches leaves out: they differ from one response
+      # to the next, or between two servers, whoever answers.
+      UNCOMPARED_HEADERS = %w[date server content-length x-request-id x-runtime set-cookie].freeze
+
+      # Fails, listing each difference, unless the request the block makes
+      # gets the same status and headers (but UNCOMPARED_HEADERS and
+      # ignore:) from the Rails route drawn after the cybertrain one as
+      # from cybertrain. See TestHelper.header_mismatches. The test's
+      # response is cybertrain's afterwards.
+      def assert_headers_match_rails(ignore: [], &block)
+        raise ArgumentError, "assert_headers_match_rails takes a block that makes the request" unless block
+
+        mismatches = TestHelper.header_mismatches(ignore: ignore) do
+          block.call
+          response
+        end
+        message = "the cybertrain route's response differs from Rails':\n  #{mismatches.join("\n  ")}"
+        assert mismatches.empty?, message
+      end
 
       @mutex = Mutex.new
       @started = false
@@ -185,6 +212,33 @@ module Cybertrain
           end
         end
 
+        # Runs the block twice, first with the cybertrain routes switched off
+        # (so the Rails route drawn after the cybertrain one answers), then
+        # on, and returns how the two responses differ: their status and
+        # each header but UNCOMPARED_HEADERS and ignore: (names compared
+        # without case), as an Array of lines, empty when they match. The
+        # block makes the request and returns the response (an object with
+        # status and headers, such as an integration test's response, or a
+        # Rack response Array). For requests that change nothing: the
+        # request is made twice. The setting is the process's, as
+        # server_unreachable's is.
+        #
+        #   expect(Cybertrain::Rails::TestHelper.header_mismatches { get "/x"; response }).to be_empty
+        def header_mismatches(ignore: [])
+          raise ArgumentError, "header_mismatches takes a block that makes the request" unless block_given?
+
+          config = Cybertrain::Rails.config
+          enabled = config.routes_enabled
+          begin
+            config.routes_enabled = false
+            rails = response_snapshot(yield)
+          ensure
+            config.routes_enabled = enabled
+          end
+          cybertrain = response_snapshot(yield)
+          compare_responses(rails, cybertrain, UNCOMPARED_HEADERS + Array(ignore).map { |n| n.to_s.downcase })
+        end
+
         # Forget that the server was started, and the cleanup settings (the
         # gem's own tests).
         def reset!
@@ -196,6 +250,30 @@ module Cybertrain
         end
 
         private
+
+        def response_snapshot(response)
+          status, headers = response.is_a?(Array) ? response.first(2) : [response.status, response.headers]
+          normalized = {}
+          headers.each do |name, value|
+            normalized[name.to_s.downcase] = Array(value).join("\n")
+          end
+          [status.to_i, normalized]
+        end
+
+        def compare_responses(rails, cybertrain, ignored)
+          mismatches = []
+          mismatches << "status: Rails #{rails[0]}, cybertrain #{cybertrain[0]}" if rails[0] != cybertrain[0]
+          names = (rails[1].keys | cybertrain[1].keys).sort - ignored
+          names.each do |name|
+            expected = rails[1][name]
+            actual = cybertrain[1][name]
+            next if expected == actual
+
+            mismatches << "#{name}: Rails #{expected ? expected.inspect : "none"}, " \
+                          "cybertrain #{actual ? actual.inspect : "none"}"
+          end
+          mismatches
+        end
 
         def kept_table?(name)
           KEPT_TABLES.include?(name) || name.match?(KEPT_PATTERN) || keep_tables.include?(name)

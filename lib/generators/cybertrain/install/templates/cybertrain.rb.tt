@@ -25,6 +25,14 @@ Rails.application.configure do
   # config.cybertrain.database = :primary
 <% end -%>
 
+  # Proxied responses get Rails' config.action_dispatch.default_headers
+  # where cybertrain sent no header of that name. false: leave them as sent.
+  # config.cybertrain.default_headers = true
+
+  # The largest body a route drawn with `etag: true` reads whole, so Rails'
+  # Rack::ETag gives it an ETag and Rack::ConditionalGet a 304.
+  # config.cybertrain.etag_max_bytes = 1024 * 1024
+
   # Extra environment for the server, such as its secret.
   # config.cybertrain.env = { "CYBERTRAIN_SECRET_KEY_BASE" => ENV["CYBERTRAIN_SECRET_KEY_BASE"] }
 end

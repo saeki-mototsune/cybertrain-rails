@@ -89,6 +89,59 @@ same paths (`resources :articles`). cybertrain has no mount point, so with
 `strip_prefix: true` the links it writes lack the prefix; use that for APIs,
 not for pages.
 
+## The headers Rails adds
+
+A Rails controller's response gets headers no controller sets:
+`config.action_dispatch.default_headers` (`X-Frame-Options`,
+`X-Content-Type-Options`, `Referrer-Policy`... and whatever the application
+merged in, such as a `Permissions-Policy`), and, from `Rack::ETag` and
+`Rack::ConditionalGet` in Rails' middleware, a weak `ETag` and a 304 for a
+matching `If-None-Match`. A proxied response gets them too:
+
+**Default headers.** The proxy adds each of the application's
+`default_headers` to the response unless the cybertrain server sent a
+header of that name itself (names compared without case): what the server
+sends wins, as a controller's own `response.headers[...]` does. So where
+cybertrain sets one of them to another value (its own
+`Permissions-Policy`, say), the response carries cybertrain's; drop it in
+the cybertrain application to get Rails'. `config.cybertrain.default_headers
+= false` turns this off; a Hash adds those headers instead of Rails'.
+
+**ETag.** The proxy streams the body as it arrives, and `Rack::ETag` digests
+only a body it can hold whole (one that responds to `to_ary`), so a
+proxied response has no `ETag` and never gets a 304. Draw the route with
+`etag: true` to get them:
+
+```ruby
+cybertrain do
+  get "/api/v1/rates", etag: true       # this route
+  get "/api/v1/feed"                    # streamed, no ETag
+end
+
+cybertrain "/api/v2", etag: true        # every route under it
+```
+
+On such a route the proxy reads the body whole before handing it to Rails,
+when it is what `Rack::ETag` would digest and small: a 200 or 201 with no
+`ETag` or `Last-Modified` of its own, a `Content-Length` of at most
+`config.cybertrain.etag_max_bytes` (1 MiB; `etag: 50_000` sets a route's
+own limit in bytes), and not `text/event-stream`. `Rack::ETag` then adds
+`ETag: W/"<the first 32 hex digits of the body's SHA-256>"` and
+`Cache-Control: max-age=0, private, must-revalidate`, and
+`Rack::ConditionalGet` answers a matching `If-None-Match` with an empty
+304, exactly as for a controller that rendered the same bytes. Any other
+response is streamed as on a route without `etag:`, with no ETag: a larger
+body, one sent chunked without a length (it may never end), an event
+stream. The server still renders the whole body for a request that ends
+in a 304; only the bytes to the browser are saved. A `HEAD` request gets
+no ETag (the server sends no body to digest). A server that fails part way
+through a body being read whole is a 502 (`BadGateway`), as one that fails
+before the headers.
+
+To check that a moved route answers with the same headers as the
+controller it replaced, see `assert_headers_match_rails` under "Testing
+through Rails".
+
 ## Signed-in users
 
 The cybertrain application has its own cookies and secrets, so it cannot
@@ -195,8 +248,9 @@ end
 ```
 
 With no later route for the path, a passed request is Rails' 404. The
-callable is asked only before any of the response has arrived (nothing
-listening, a closed connection, a timeout waiting for the headers), never
+callable is asked only before any of the response has reached Rails (nothing
+listening, a closed connection, a timeout waiting for the headers, or, on
+an `etag: true` route, a body read whole that failed part way), never
 for a response the server gave, whatever its status; the request's log line
 and `request.cybertrain` event name the error either way. The request's
 body is rewound before the callable and again after it, so the callable and
@@ -431,6 +485,50 @@ requests fail during the block too (Rails' default, processes, is fine).
 In Rails' test environment `ctrain:migrate` and the server run from
 source with `CYBERTRAIN_ENV=test`, as in development.
 
+### Comparing headers with the Rails controller
+
+When a route moves from a Rails controller to cybertrain, the body is easy
+to compare and the headers are easy to miss (a lost `ETag`, a different
+`Permissions-Policy`). Keep the controller's route drawn after the
+cybertrain one, and `assert_headers_match_rails` sends the request to each:
+
+```ruby
+# config/routes.rb
+cybertrain { get "/api/v1/rates", etag: true }
+get "/api/v1/rates", to: "rates#index"
+
+# test/integration/rates_test.rb
+class RatesTest < ActionDispatch::IntegrationTest
+  include Cybertrain::Rails::TestHelper
+
+  test "the cybertrain route answers with Rails' headers" do
+    assert_headers_match_rails(ignore: %w[vary]) { get "/api/v1/rates" }
+  end
+end
+```
+
+The block runs twice, first with the cybertrain routes switched off (the
+controller answers), then on; the assertion fails with each difference in
+the status or a header (`etag: Rails "W/\"…\"", cybertrain none`), and
+`response` is cybertrain's afterwards. `Date`, `Server`, `Content-Length`,
+`X-Request-Id`, `X-Runtime` and `Set-Cookie` differ between any two
+responses and are not compared; `ignore:` leaves out more. Rails'
+controllers also send `Vary: Accept, X-Requested-With` (the format may come
+from `Accept`), which a proxied response has only if cybertrain sends it.
+The request is made twice, so use it for requests that change nothing. In
+RSpec, `Cybertrain::Rails::TestHelper.header_mismatches` returns the
+differences as an Array:
+
+```ruby
+it "answers with Rails' headers", cybertrain: true do
+  mismatches = Cybertrain::Rails::TestHelper.header_mismatches(ignore: %w[vary]) do
+    get "/api/v1/rates"
+    response
+  end
+  expect(mismatches).to be_empty
+end
+```
+
 ### Cleaning up
 
 After each test that includes the module (and each RSpec example tagged
@@ -573,6 +671,8 @@ In `config/initializers/cybertrain.rb` or `config/application.rb`:
 | `config.cybertrain.forward_headers` | `{}` | headers Rails computes for each forwarded request (see "Signed-in users") |
 | `config.cybertrain.on_unreachable` | `nil` | answers a request the server did not take, in place of the 502/503 error (see "Development") |
 | `config.cybertrain.routes_enabled` | `CYBERTRAIN_ROUTES` (`off`, `0`, `false`: off), else `true` | off, each `cybertrain` route passes the request to the routes drawn after it (see "RSpec") |
+| `config.cybertrain.default_headers` | `true` | add Rails' `config.action_dispatch.default_headers` to proxied responses, where cybertrain sent no header of that name; `false`: none; a Hash: these (see "The headers Rails adds") |
+| `config.cybertrain.etag_max_bytes` | `1048576` | the largest body an `etag: true` route reads whole for `Rack::ETag` |
 | `config.cybertrain.test_clock` | `false` (`true` once tests start the server) | send a moved `Time.now` as `X-Cybertrain-Test-Time` |
 | `Cybertrain::Rails::TestHelper.cleanup` | `:deletion` | after each test that used the server; `nil`: none (see "Cleaning up") |
 | `Cybertrain::Rails::TestHelper.keep_tables` | `[]` | tables the cleanup leaves as they are |
@@ -585,7 +685,11 @@ In `config/initializers/cybertrain.rb` or `config/application.rb`:
   `request.client_ip` is the browser's address.
 - Passes the response through unchanged, compressed bodies and every
   `Set-Cookie` included, and streams it chunk by chunk, so Server-Sent
-  Events and Turbo Streams over SSE work.
+  Events and Turbo Streams over SSE work. On an `etag: true` route a small
+  body of known length is read whole first, so Rails adds the `ETag` and
+  answers the 304 ("The headers Rails adds").
+- Adds Rails' `config.action_dispatch.default_headers` the server did not
+  send itself.
 - Answers 502 when nothing listens on the port, 503 when a server it started
   does not answer within `boot_timeout` (inside Rails, by raising
   `BadGateway` or `Unavailable`; see "Development"), or what

@@ -56,6 +56,64 @@ class RailsAppTest < Minitest::Test
     assert_includes lines[4].split(","), "rails.example"
   end
 
+  # A proxied response gets the headers Rails adds to a controller's
+  # (config.action_dispatch.default_headers, the application's own
+  # included), below what the server sent.
+  def test_proxied_responses_get_rails_default_headers
+    out = run_in_app(<<~RUBY)
+      require "./config/application"
+      Rails.application.config.action_dispatch.default_headers.merge!(
+        "Permissions-Policy" => "camera=()", "X-Upstream" => "from rails"
+      )
+      Rails.application.initialize!
+      require "rack/mock"
+      app = Rack::MockRequest.new(Rails.application)
+      rails = app.get("/hello", "HTTP_HOST" => "rails.example").headers
+      ctrain = app.get("/ctrain/x", "HTTP_HOST" => "rails.example").headers
+      names = Rails.application.config.action_dispatch.default_headers.keys.map(&:downcase) - ["x-upstream"]
+      puts JSON.generate(names.to_h { |n| [n, [rails[n], ctrain[n]]] })
+      puts ctrain["x-upstream"]
+      Rails.application.config.cybertrain.default_headers = false
+      puts app.get("/ctrain/x", "HTTP_HOST" => "rails.example").headers.key?("x-frame-options")
+    RUBY
+    lines = out.lines.map(&:chomp)
+    pairs = JSON.parse(lines[0])
+    assert_includes pairs.keys, "x-frame-options"
+    assert_equal ["camera=()", "camera=()"], pairs["permissions-policy"]
+    pairs.each { |name, (rails, ctrain)| assert_equal rails, ctrain, name }
+    pairs.each { |name, (rails, _)| refute_nil rails, name }
+    assert_equal "yes", lines[1]
+    assert_equal "false", lines[2]
+  end
+
+  # A route drawn with etag: true answers as the controller it replaced
+  # does, the ETag and the 304 included.
+  def test_an_etag_route_matches_the_rails_controller
+    out = run_in_app(<<~RUBY)
+      require "./config/application"
+      Rails.application.initialize!
+      require "rack/mock"
+      require "cybertrain/rails/test_help"
+      app = Rack::MockRequest.new(Rails.application)
+      fetch = -> { app.get("/fixed", "HTTP_HOST" => "rails.example") }
+      # Rails' controllers add Vary: Accept, X-Requested-With (the format
+      # may come from Accept); a proxied response has what cybertrain sent.
+      p Cybertrain::Rails::TestHelper.header_mismatches(&fetch)
+      p Cybertrain::Rails::TestHelper.header_mismatches(ignore: ["Vary"], &fetch)
+      etag = fetch.call.headers["etag"]
+      puts etag
+      puts app.get("/fixed", "HTTP_HOST" => "rails.example", "HTTP_IF_NONE_MATCH" => etag).status
+      # A route without etag: has none, so the comparison names it.
+      p Cybertrain::Rails::TestHelper.header_mismatches(ignore: ["vary"]) { app.get("/both", "HTTP_HOST" => "rails.example") }
+    RUBY
+    lines = out.lines.map(&:chomp)
+    assert_equal ['vary: Rails "Accept, X-Requested-With", cybertrain none'].inspect, lines[0]
+    assert_equal "[]", lines[1]
+    assert_match(/\AW\/"\h{32}"\z/, lines[2])
+    assert_equal "304", lines[3]
+    assert_match(/etag: Rails [^,]*W\/[^,]*, cybertrain none/, lines[4])
+  end
+
   def test_rake_tasks_run_the_cli_in_the_application
     run_in_app(<<~RUBY)
       require "./config/application"
