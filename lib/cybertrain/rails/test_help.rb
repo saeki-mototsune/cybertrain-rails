@@ -98,8 +98,13 @@ module Cybertrain
 
       @mutex = Mutex.new
       @started = false
+      @failed = nil
       @cleanup = :deletion
       @keep_tables = []
+
+      # In the cybertrain application's tmp/: held while a test process
+      # migrates and starts its server.
+      START_LOCK = "tmp/cybertrain-rails-test.lock".freeze
 
       class << self
         # What runs after each test that used the server: :deletion (the
@@ -159,6 +164,10 @@ module Cybertrain
         def start_server
           @mutex.synchronize do
             return if @started
+            # A server that did not start (a build that failed, mostly) is
+            # not started again for every test after it: each try would
+            # compile the application again to fail the same way.
+            raise @failed if @failed
 
             config = Cybertrain::Rails.config
             return unless config.routes_enabled?
@@ -166,14 +175,21 @@ module Cybertrain
             config.port = Integer(ENV.fetch("CTRAIN_TEST_PORT") { free_port(config.host) })
             config.spawn = true
             config.boot_timeout = [config.boot_timeout.to_i, BOOT_TIMEOUT].max
-            if config.database?
-              follow_parallel_worker(config)
-            else
-              migrate(config)
+            begin
+              one_start_at_a_time(config) do
+                if config.database?
+                  follow_parallel_worker(config)
+                else
+                  migrate(config)
+                end
+                config.env = { "CYBERTRAIN_TEST_CLOCK" => "1" }.merge(config.env.to_h { |k, v| [k.to_s, v] })
+                config.test_clock = true
+                Cybertrain::Rails.supervisor.ensure_running(exit_is_failure: true)
+              end
+            rescue Error => e
+              @failed = e
+              raise
             end
-            config.env = { "CYBERTRAIN_TEST_CLOCK" => "1" }.merge(config.env.to_h { |k, v| [k.to_s, v] })
-            config.test_clock = true
-            Cybertrain::Rails.supervisor.ensure_running
             @started = true
           end
         end
@@ -244,6 +260,7 @@ module Cybertrain
         def reset!
           @mutex.synchronize do
             @started = false
+            @failed = nil
             @cleanup = :deletion
             @keep_tables = []
           end
@@ -290,6 +307,27 @@ module Cybertrain
 
           variables = Database.env_for(db_config.configuration_hash, root: config.rails_root)
           config.env = variables.merge(config.env.to_h { |k, v| [k.to_s, v] })
+        end
+
+        # Runs the block with the application's start lock held, so that
+        # parallel test processes (Rails' parallelize, parallel_tests) start
+        # their servers one after another. Each `cybertrain server` builds
+        # the application when its binary is stale, and nothing else keeps
+        # the workers' builds apart: together, every worker compiled the
+        # same build/bin/NAME at once. The first to hold the lock builds;
+        # the others then find the binary current and only start it. An
+        # application directory that is missing is left to the supervisor
+        # to report.
+        def one_start_at_a_time(config)
+          root = config.root_path
+          return yield unless root.directory?
+
+          path = root.join(START_LOCK)
+          path.dirname.mkpath
+          File.open(path, File::RDWR | File::CREAT) do |lock|
+            lock.flock(File::LOCK_EX)
+            yield
+          end
         end
 
         def migrate(config)

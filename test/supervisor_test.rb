@@ -65,6 +65,22 @@ class SupervisorTest < Minitest::Test
     assert_raises(Cybertrain::Rails::Unavailable) { @supervisor.ensure_running }
   end
 
+  # A server that exits before it answers (a build that failed): reported
+  # at once when the caller says no one else can be starting it, waited
+  # out otherwise (a Puma worker that lost the race to start it).
+  def test_a_server_that_exited_is_a_failure_only_when_asked
+    @config.command = [RbConfig.ruby, "-e", "exit 1"]
+    @config.boot_timeout = 30
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    error = assert_raises(Cybertrain::Rails::Unavailable) { @supervisor.ensure_running(exit_is_failure: true) }
+    assert_includes error.message, "exited before it answered"
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 10
+
+    @config.boot_timeout = 0.5
+    error = assert_raises(Cybertrain::Rails::Unavailable) { @supervisor.ensure_running }
+    assert_includes error.message, "within 0.5s"
+  end
+
   def test_does_nothing_when_spawning_is_off
     @config.spawn = false
     @supervisor.ensure_running
