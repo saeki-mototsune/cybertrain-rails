@@ -108,6 +108,64 @@ class TestHelpTest < Minitest::Test
 
 end
 
+# Cybertrain::Rails::TestHelper.start_server against stand-in commands: what
+# a server that cannot start costs, and that test processes start in turn.
+class TestHelpStartTest < Minitest::Test
+  Helper = Cybertrain::Rails::TestHelper
+
+  def setup
+    Cybertrain::Rails.reset!
+    Helper.reset!
+    @dir = Dir.mktmpdir
+    @config = Cybertrain::Rails.config
+    @config.root = @dir
+    # No shared database: `cybertrain db migrate` runs first, here `true`.
+    @config.cli = "true"
+  end
+
+  def teardown
+    Cybertrain::Rails.supervisor.stop
+    Helper.reset!
+    Cybertrain::Rails.reset!
+    FileUtils.rm_rf(@dir)
+  end
+
+  # Each start counts itself in a file: the second test must not add one.
+  def test_a_server_that_failed_to_start_is_not_started_again
+    @config.command = [RbConfig.ruby, "-e", 'File.write("starts", "x", mode: "a"); exit 1']
+    first = assert_raises(Cybertrain::Rails::Unavailable) { Helper.start_server }
+    assert_includes first.message, "exited before it answered"
+    again = assert_raises(Cybertrain::Rails::Unavailable) { Helper.start_server }
+    assert_same first, again
+    assert_equal "x", File.read(File.join(@dir, "starts"))
+    # reset! forgets it.
+    Helper.reset!
+    assert_raises(Cybertrain::Rails::Unavailable) { Helper.start_server }
+    assert_equal "xx", File.read(File.join(@dir, "starts"))
+  end
+
+  # Another process holds the application's start lock: start_server waits
+  # for it, so two test processes never build the application at once.
+  def test_start_waits_for_another_process_holding_the_start_lock
+    @config.command = [RbConfig.ruby, "-e", 'File.write("started-at", Process.clock_gettime(Process::CLOCK_REALTIME).to_s); exit 1']
+    FileUtils.mkdir_p(File.join(@dir, "tmp"))
+    lock = File.join(@dir, Helper::START_LOCK)
+    holder = spawn(RbConfig.ruby, "-e", <<~RUBY, lock, File.join(@dir, "held"))
+      File.open(ARGV[0], File::RDWR | File::CREAT) do |f|
+        f.flock(File::LOCK_EX)
+        File.write(ARGV[1], "")
+        sleep 1
+        File.write(ARGV[1], Process.clock_gettime(Process::CLOCK_REALTIME).to_s)
+      end
+    RUBY
+    sleep 0.02 until File.exist?(File.join(@dir, "held"))
+    assert_raises(Cybertrain::Rails::Unavailable) { Helper.start_server }
+    Process.wait(holder)
+    released = Float(File.read(File.join(@dir, "held")))
+    assert_operator Float(File.read(File.join(@dir, "started-at"))), :>=, released
+  end
+end
+
 # Cybertrain::Rails::TestHelper's cleanup after a test, on a SQLite
 # database of ActiveRecord::Base's.
 class TestHelpCleanupTest < Minitest::Test

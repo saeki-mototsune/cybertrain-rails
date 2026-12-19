@@ -27,7 +27,15 @@ module Cybertrain
       # Returns once something answers on host:port, starting the server
       # first when nothing does and spawning is on. Raises Unavailable when
       # it does not answer within boot_timeout.
-      def ensure_running
+      #
+      # exit_is_failure: true also raises Unavailable as soon as the server
+      # this call started has exited with nothing answering: for a caller
+      # whose port no other process can be starting a server on (the test
+      # helper), where an exit is a build that failed and waiting out
+      # boot_timeout would only delay the report. Not the default: of
+      # several Puma workers racing to start it, the losers' servers exit
+      # at once while the winner's is still building.
+      def ensure_running(exit_is_failure: false)
         return if reachable?
         return unless @config.spawn?
 
@@ -35,7 +43,7 @@ module Cybertrain
           return if reachable?
 
           start unless alive?
-          wait_until_reachable
+          wait_until_reachable(exit_is_failure)
         end
       end
 
@@ -92,9 +100,15 @@ module Cybertrain
 
       private
 
-      def wait_until_reachable
+      def wait_until_reachable(exit_is_failure)
         deadline = monotonic + @config.boot_timeout
         until reachable?
+          # Asked once more after the exit is seen: a server that hands the
+          # port to a child and exits is up, not failed.
+          if exit_is_failure && !alive? && !reachable?
+            raise Unavailable, "the cybertrain server (#{@config.server_command.join(" ")}) exited before it " \
+                               "answered on #{@config.host}:#{@config.port}: its output above says why"
+          end
           if monotonic > deadline
             raise Unavailable, "cybertrain did not answer on #{@config.host}:#{@config.port} " \
                                "within #{@config.boot_timeout}s"

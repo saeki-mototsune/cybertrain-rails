@@ -445,7 +445,12 @@ server on 3100 is never the one answering (`CTRAIN_TEST_PORT` picks the
 port). With a shared database it uses Rails' test database (each parallel
 worker's own one); without one, `cybertrain db migrate` brings cybertrain's
 test database up to date first. The first run compiles the application,
-which can take minutes; the wait allows 10.
+which can take minutes; the wait allows 10. Parallel test processes start
+their servers one after another (a lock file in the application's `tmp/`),
+so the first compiles the application and the others start the binary it
+built, where each used to compile it at the same time. A server that exits
+before it answers (the application does not compile) fails that test at
+once and every later one with the same error, without another build.
 
 cybertrain is another process with its own connection, so it sees only
 committed rows: including the module turns off transactional tests for
