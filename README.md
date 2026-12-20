@@ -314,6 +314,17 @@ process to deploy (a Kamal or Docker image whose command is
 `bin/thrust bin/rails server`). `cybertrain_command [...]` in
 config/puma.rb changes the command.
 
+With several Rails hosts, each runs its own cybertrain server beside it
+(one per host, whichever way above starts it). That needs a database the
+hosts share: on MySQL the hosts' cybertrain servers share jobs, streams,
+scheduled tasks and WebSocket feeds as one application (each job runs once,
+one host at a time runs the scheduled tasks and each feed, times come from
+the database server's clock). On SQLite the database is a file on one host,
+so keep to one. See cybertrain's configuration guide,
+["MySQL"](https://www.cybertrain.dev/guide/configuration.html#mysql), for
+what several servers need: connections against `max_connections`, uploads
+in S3-compatible storage, and the first user created before you scale out.
+
 `config.cybertrain.build_on_precompile = true` makes `assets:precompile`
 build the binary too (the machine that precompiles then needs Spinel).
 The binary reads its own settings from the environment
