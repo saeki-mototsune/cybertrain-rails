@@ -33,6 +33,10 @@ Rails.application.configure do
   # Rack::ETag gives it an ETag and Rack::ConditionalGet a 304.
   # config.cybertrain.etag_max_bytes = 1024 * 1024
 
+  # The most WebSocket connections one Rails process relays to cybertrain
+  # (two file descriptors each); 0: none.
+  # config.cybertrain.websocket_max_connections = 400
+
   # Extra environment for the server, such as its secret.
   # config.cybertrain.env = { "CYBERTRAIN_SECRET_KEY_BASE" => ENV["CYBERTRAIN_SECRET_KEY_BASE"] }
 end

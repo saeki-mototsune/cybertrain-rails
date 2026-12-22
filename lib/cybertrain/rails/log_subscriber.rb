@@ -17,7 +17,8 @@ module Cybertrain
     # - request.cybertrain: method, path (as Rails received it),
     #   upstream_path (as sent), host, port, status (nil when there was no
     #   response), exception (Rails' convention). The duration ends when
-    #   the response's headers arrive: the body streams after the event.
+    #   the response's headers arrive: the body streams after the event
+    #   (a WebSocket's event has status 101 and ends with its handshake).
     # - start_server.cybertrain: command, dir, port, pid.
     class LogSubscriber < ActiveSupport::LogSubscriber
       def request(event)

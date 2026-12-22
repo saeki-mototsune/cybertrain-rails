@@ -23,6 +23,10 @@ module Cybertrain
     # config.on_unreachable answers in their place (an API's own JSON
     # error, or X-Cascade: pass to let the next Rails route answer).
     #
+    # A WebSocket handshake is made with the server and the connection then
+    # relayed (see WebSocket and #open_websocket): on Puma and other
+    # servers with Rack's full hijack.
+    #
     # With config.routes_enabled off (CYBERTRAIN_ROUTES=off) every request
     # is passed to the next Rails route at once, the server never asked.
     #
@@ -36,7 +40,8 @@ module Cybertrain
     # Rack::ConditionalGet give it the weak ETag and the 304 a controller's
     # response gets.
     class Proxy
-      # Hop-by-hop headers (RFC 9110 7.6.1), never forwarded either way.
+      # Hop-by-hop headers (RFC 9110 7.6.1), never forwarded either way
+      # (but `upgrade: websocket`, in a WebSocket handshake).
       HOP_BY_HOP = %w[
         connection keep-alive proxy-authenticate proxy-authorization proxy-connection
         te trailer transfer-encoding upgrade
@@ -90,7 +95,7 @@ module Cybertrain
         ActiveSupport::Notifications.instrument("request.cybertrain", payload) do
           response = begin
             @supervisor&.ensure_running
-            forward(env, request_class)
+            WebSocket.request?(env) ? open_websocket(env) : forward(env, request_class)
           rescue Error => e
             handled = unreachable_response(env, e, payload)
             next handled if handled
@@ -219,6 +224,78 @@ module Cybertrain
         queue = SizedQueue.new(QUEUE_DEPTH)
         thread = Thread.new { run_upstream(request, queue) }
         thread.report_on_exception = false
+        rack_response(queue, thread)
+      end
+
+      # A WebSocket handshake: made with the server first, so what it
+      # answers in place of a 101 (a 403, a redirect) goes back as any
+      # response does. After a 101 the browser's connection is taken from
+      # the Rack server and left to the process's relay thread; this
+      # request, and its thread, are done.
+      def open_websocket(env)
+        hijack = env["rack.hijack"]
+        unless hijack.respond_to?(:call)
+          return error(501, "cybertrain-rails cannot open a WebSocket: this Rack server does not hand over " \
+                            "a connection (rack.hijack), as Puma does")
+        end
+
+        relay = Rails.websocket_relay
+        unless relay.reserve(@config.websocket_max_connections)
+          return error(503, "too many open WebSocket connections (config.cybertrain.websocket_max_connections)")
+        end
+
+        begin
+          handshake = websocket_handshake(env)
+          return websocket_refusal(handshake) unless handshake.switched?
+
+          client = hijack.call
+          relay.add(client, handshake.socket, handshake.first_bytes)
+          taken = true
+          # The Rack server ignores the response of a hijacked connection;
+          # the middleware above sees a status without a body. (Action
+          # Cable answers -1 here, which Rack::Lint refuses.)
+          [101, {}, []]
+        ensure
+          unless taken
+            relay.release
+            handshake.close if handshake&.switched?
+            WebSocket.close(client) if client
+          end
+        end
+      end
+
+      # The handshake request: the headers of a forwarded request, and the
+      # two hop-by-hop ones that ask for the upgrade.
+      def websocket_handshake(env)
+        headers = upstream_headers(env)
+        %w[content-type content-length].each { |name| headers.delete(name) }
+        headers["connection"] = "Upgrade"
+        headers["upgrade"] = "websocket"
+        path = upstream_path(env)
+        begin
+          WebSocket::Handshake.new(@config, path, headers)
+        rescue SystemCallError, SocketError, IOError, Timeout::Error, Net::ProtocolError, Net::HTTPBadResponse => e
+          raise BadGateway, "cybertrain is not answering on #{@config.host}:#{@config.port}: #{e.class}: #{e.message}"
+        end
+      end
+
+      # The server's answer to a handshake it did not take.
+      def websocket_refusal(handshake)
+        queue = SizedQueue.new(QUEUE_DEPTH)
+        thread = Thread.new do
+          handshake.response { |response| queue_response(response, queue) }
+          queue << [:done, nil]
+        rescue StandardError => e
+          queue << [:error, e]
+        ensure
+          handshake.close
+        end
+        thread.report_on_exception = false
+        rack_response(queue, thread)
+      end
+
+      # The Rack response of what the thread reading the server's queues.
+      def rack_response(queue, thread)
         kind, value = queue.pop
         case kind
         when :response
@@ -281,14 +358,16 @@ module Cybertrain
         # headers have gone to the client it could not be used anyway.
         http.max_retries = 0
         http.start do
-          http.request(request) do |response|
-            queue << [:response, response]
-            response.read_body { |chunk| queue << [:chunk, chunk] }
-          end
+          http.request(request) { |response| queue_response(response, queue) }
         end
         queue << [:done, nil]
       rescue StandardError => e
         queue << [:error, e]
+      end
+
+      def queue_response(response, queue)
+        queue << [:response, response]
+        response.read_body { |chunk| queue << [:chunk, chunk] }
       end
 
       def attach_body(request, env)

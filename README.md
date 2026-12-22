@@ -142,6 +142,54 @@ To check that a moved route answers with the same headers as the
 controller it replaced, see `assert_headers_match_rails` under "Testing
 through Rails".
 
+## WebSocket
+
+A `cybertrain` route takes WebSocket connections too: cybertrain's stream
+endpoint, and an endpoint of the application's own. Route the endpoint's
+path and `turbo_stream_from ..., ws: true`, or a page's own
+`new WebSocket(...)`, works through Rails:
+
+```ruby
+cybertrain "/cybertrain/stream"
+```
+
+The proxy makes the handshake with the cybertrain server, with the headers
+any forwarded request has (`forward_headers` included). An answer other
+than a 101 goes back as an ordinary response. After a 101 it takes the
+browser's connection from the Rails server (Rack's full hijack) and passes
+bytes both ways, reading no frame: pings, the close handshake and message
+limits stay between the browser and cybertrain. The proxy passes `Origin`
+on and does not check it; cybertrain's stream endpoint is guarded by the
+signed token in its URL.
+
+**Threads.** The Rails server's thread is free again once the handshake is
+done (an open `EventSource`, as any streamed response, keeps one until it
+ends). One thread per Rails process, started by the first connection, moves
+the bytes of all of them, sharing the process's interpreter lock with the
+threads that run Rails. Measured on one machine (Ruby 3.3): open idle
+connections used no measurable CPU and less than 20 KB of memory each; with
+400 open, passing one message on took about 0.6 ms of CPU, and one message
+to each of 1000 took 20 ms. A browser that reads slowly slows its
+own connection down, and no memory fills up behind it; one that takes
+nothing for 30 seconds is dropped.
+
+**Limits.** Each connection takes two file descriptors, so a Rails process
+relays at most `config.cybertrain.websocket_max_connections` (400, for the
+usual `ulimit -n` of 1024) and answers a handshake past it with 503; 0
+refuses them all. Raise both together. cybertrain has its own limit
+(`stream_max_connections`, 1000).
+
+**Restarts.** Open connections do not hold up Puma's stop or restart: they
+end with the process, and it is for the page to open a new one (Turbo does
+not reopen a WebSocket it lost; an `EventSource` reconnects by itself).
+
+**Servers.** It needs a Rails server with `rack.hijack`: Puma (6, 7 and 8
+tested, over TLS too), and Unicorn and Falcon over HTTP/1.1 (tried by
+hand). On one without it, such as WEBrick, a handshake is answered 501. A
+front proxy must pass `Upgrade` and `Connection` on to Rails; to spare
+Rails the connections altogether, route the path to the cybertrain port
+there.
+
 ## Signed-in users
 
 The cybertrain application has its own cookies and secrets, so it cannot
@@ -689,6 +737,7 @@ In `config/initializers/cybertrain.rb` or `config/application.rb`:
 | `config.cybertrain.routes_enabled` | `CYBERTRAIN_ROUTES` (`off`, `0`, `false`: off), else `true` | off, each `cybertrain` route passes the request to the routes drawn after it (see "RSpec") |
 | `config.cybertrain.default_headers` | `true` | add Rails' `config.action_dispatch.default_headers` to proxied responses, where cybertrain sent no header of that name; `false`: none; a Hash: these (see "The headers Rails adds") |
 | `config.cybertrain.etag_max_bytes` | `1048576` | the largest body an `etag: true` route reads whole for `Rack::ETag` |
+| `config.cybertrain.websocket_max_connections` | `400` | the most WebSocket connections one Rails process relays; past it 503; `0`: none (see "WebSocket") |
 | `config.cybertrain.test_clock` | `false` (`true` once tests start the server) | send a moved `Time.now` as `X-Cybertrain-Test-Time` |
 | `Cybertrain::Rails::TestHelper.cleanup` | `:deletion` | after each test that used the server; `nil`: none (see "Cleaning up") |
 | `Cybertrain::Rails::TestHelper.keep_tables` | `[]` | tables the cleanup leaves as they are |
@@ -704,6 +753,8 @@ In `config/initializers/cybertrain.rb` or `config/application.rb`:
   Events and Turbo Streams over SSE work. On an `etag: true` route a small
   body of known length is read whole first, so Rails adds the `ETag` and
   answers the 304 ("The headers Rails adds").
+- Relays WebSocket connections ("WebSocket"). Any other `Upgrade` header is
+  dropped.
 - Adds Rails' `config.action_dispatch.default_headers` the server did not
   send itself.
 - Answers 502 when nothing listens on the port, 503 when a server it started
@@ -716,8 +767,7 @@ In `config/initializers/cybertrain.rb` or `config/application.rb`:
 
 ## Not in this version
 
-- WebSocket (the proxy does not hijack the connection); use SSE, or route
-  `/cable`-style paths to the cybertrain port in your front proxy.
+- WebSocket over HTTP/2 between the browser (or front proxy) and Rails.
 - Sharing the Rails session itself: the two applications have their own
   cookies and secrets. Rails can guard the routes and pass the signed-in
   user along in headers ("Signed-in users").

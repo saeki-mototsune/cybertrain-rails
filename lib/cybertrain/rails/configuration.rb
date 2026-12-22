@@ -105,6 +105,10 @@ module Cybertrain
       # whole so Rack::ETag can digest it (`etag: 10_000` on the route sets
       # its own limit). A larger one is streamed, without an ETag.
       attr_accessor :etag_max_bytes
+      # The most WebSocket connections this process relays at once; past
+      # it a handshake is answered 503. 0: none. Each takes two of the
+      # process's file descriptors (`ulimit -n`, often 1024) and no thread.
+      attr_accessor :websocket_max_connections
 
       def initialize
         @root = "app/ctrain"
@@ -128,6 +132,7 @@ module Cybertrain
         @test_clock = false
         @default_headers = true
         @etag_max_bytes = 1024 * 1024
+        @websocket_max_connections = 400
       end
 
       # A setting read from the environment: off, 0, false and no turn it

@@ -4,6 +4,7 @@ require "cybertrain/rails/version"
 require "cybertrain/rails/database"
 require "cybertrain/rails/configuration"
 require "cybertrain/rails/supervisor"
+require "cybertrain/rails/websocket"
 require "cybertrain/rails/proxy"
 require "cybertrain/rails/routing"
 require "cybertrain/rails/log_subscriber"
@@ -40,6 +41,15 @@ module Cybertrain
         Proxy.new(config: config, supervisor: supervisor, strip_prefix: strip_prefix, etag: etag)
       end
 
+      # The WebSocket connections of this process, whatever route opened
+      # them.
+      def websocket_relay
+        WEBSOCKET_RELAY_LOCK.synchronize { @websocket_relay ||= WebSocket::Relay.new(logger: logger) }
+      end
+
+      WEBSOCKET_RELAY_LOCK = Mutex.new
+      private_constant :WEBSOCKET_RELAY_LOCK
+
       # Variables Bundler sets or rewrites when it loads, besides every
       # BUNDLE_* and BUNDLER_* one. (It also puts its own exe directory at
       # the front of PATH and MANPATH, which harms no child: those are left
@@ -75,9 +85,11 @@ module Cybertrain
         undo.merge(env)
       end
 
-      # Forget the configuration and stop a server this process started
-      # (tests).
+      # Forget the configuration, stop a server this process started and
+      # close the WebSocket connections (tests).
       def reset!
+        @websocket_relay&.stop
+        @websocket_relay = nil
         @supervisor&.stop
         @supervisor = nil
         @config = nil
