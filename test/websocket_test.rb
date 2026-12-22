@@ -203,6 +203,35 @@ class WebSocketTest < Minitest::Test
     refute headers.key?("te")
   end
 
+  # config.forward_session: signed for the handshake as for any request, and
+  # never the browser's own.
+  def test_the_handshake_carries_the_forwarded_session
+    seen = Queue.new
+    @upstream.on("/feed") do |socket, head|
+      seen << head
+      socket.write(RawUpstream::SWITCH)
+    end
+    key = "ab" * 32
+    @config.define_singleton_method(:forward_session_key) { key }
+    @config.forward_session = ["user_id"]
+    session = { "user_id" => 7, "other" => "private" }
+    port = start_puma(->(env) { @proxy.call(env.merge("rack.session" => session)) })
+    forged = "X-Cybertrain-Rails-Session: forged\r\n"
+    sent = lambda do
+      open_websocket(port, "/feed", headers: forged)
+      seen.pop.scan(/^x-cybertrain-rails-session: (.*)\r$/i).flatten
+    end
+
+    values = sent.call
+    assert_equal 1, values.size
+    payload, signature = values.first.split(".")
+    assert_equal OpenSSL::HMAC.hexdigest("SHA256", key, payload), signature
+    assert_equal({ "user_id" => "7" }, JSON.parse(payload.tr("-_", "+/").unpack1("m"))["session"])
+
+    session.clear
+    assert_empty sent.call
+  end
+
   def test_bytes_right_behind_the_101_arrive
     @upstream.on("/eager") do |socket, _head|
       socket.write("#{RawUpstream::SWITCH}first frame")

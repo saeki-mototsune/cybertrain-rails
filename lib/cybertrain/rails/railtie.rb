@@ -41,6 +41,7 @@ module Cybertrain
 
       generators do
         require "generators/cybertrain/install/install_generator"
+        require "generators/cybertrain/rails_session/rails_session_generator"
         require "generators/cybertrain/scaffold/scaffold_generator"
       end
     end

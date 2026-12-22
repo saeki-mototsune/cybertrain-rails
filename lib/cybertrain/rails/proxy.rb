@@ -155,6 +155,7 @@ module Cybertrain
         request_id = env["action_dispatch.request_id"]
         headers["x-request-id"] ||= request_id if present?(request_id)
         add_forward_headers(headers, env)
+        add_forwarded_session(headers, env)
         add_test_time(headers)
         headers
       end
@@ -181,6 +182,17 @@ module Cybertrain
 
           headers[key] = text
         end
+      end
+
+      # config.forward_session: the values of Rails' session it names, signed
+      # (ForwardedSession). A browser's header of that name never reaches
+      # the server, whether or not the setting is used.
+      def add_forwarded_session(headers, env)
+        headers.delete(ForwardedSession::HEADER)
+        return unless @config.forward_session?
+
+        value = ForwardedSession.header_value(@config, rails_request(env))
+        headers[ForwardedSession::HEADER] = value if value
       end
 
       # The test clock: a browser's header of that name never reaches the

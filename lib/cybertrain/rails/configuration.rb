@@ -68,6 +68,16 @@ module Cybertrain
       # reads (request.header("x-user-id")) as long as only this proxy
       # reaches its port.
       attr_accessor :forward_headers
+      # What cybertrain may read of Rails' session, sent signed with each
+      # forwarded request: the session keys by name, and values Rails
+      # computes as {name => ->(request) { ... }}:
+      #
+      #   config.cybertrain.forward_session = ["locale", { "user_id" => ->(request) { request.env["warden"]&.user&.id } }]
+      #
+      # Strings, symbols, numbers, true and false are sent (as text), nil is
+      # left out, anything else is an Error. Read with the RailsSession
+      # concern in the cybertrain application; see ForwardedSession.
+      attr_accessor :forward_session
       # What answers a request the cybertrain server did not take (nothing
       # listens on its port, it closed the connection or timed out before
       # the response's headers, or a server this gem started did not come
@@ -127,6 +137,7 @@ module Cybertrain
         @database = nil
         @schema_after_migrate = true
         @forward_headers = {}
+        @forward_session = []
         @on_unreachable = nil
         @routes_enabled = Configuration.flag(ENV.fetch("CYBERTRAIN_ROUTES", nil), default: true)
         @test_clock = false
@@ -233,7 +244,8 @@ module Cybertrain
       end
 
       # The environment of that command: the port and address, the host
-      # names, and trusting this process's X-Forwarded-For.
+      # names, trusting this process's X-Forwarded-For, and the key of the
+      # forwarded session.
       def server_env
         result = {
           "PORT" => port.to_s,
@@ -242,7 +254,25 @@ module Cybertrain
         }
         hosts = resolved_allowed_hosts
         result["CYBERTRAIN_ALLOWED_HOSTS"] = hosts.join(",") unless hosts.empty?
-        result.merge(cli_env).merge(extra_env)
+        result = result.merge(cli_env).merge(extra_env)
+        result[ForwardedSession::KEY_VARIABLE] = forward_session_key if forward_session?
+        result
+      end
+
+      def forward_session?
+        forward_session.respond_to?(:empty?) ? !forward_session.empty? : !forward_session.nil?
+      end
+
+      # The key the forwarded session is signed with (64 hex digits),
+      # derived from Rails' secret_key_base for this use alone: the secret
+      # itself never leaves Rails. A server this gem starts gets it as
+      # CYBERTRAIN_RAILS_SESSION_KEY.
+      def forward_session_key
+        unless defined?(::Rails.application) && ::Rails.application
+          raise Error, "config.cybertrain.forward_session needs a Rails application (its secret_key_base)"
+        end
+
+        ::Rails.application.key_generator.generate_key("cybertrain-rails forwarded session", 32).unpack1("H*")
       end
 
       # config.env with its callables called. A nil value, or a callable

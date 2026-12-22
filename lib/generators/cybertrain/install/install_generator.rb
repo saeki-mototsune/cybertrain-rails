@@ -1,4 +1,5 @@
 require "rails/generators"
+require "generators/cybertrain/rails_session/rails_session_generator"
 
 module Cybertrain
   module Generators
@@ -38,6 +39,17 @@ module Cybertrain
 
         raise ::Thor::Error, "`#{command.join(" ")}` failed: is the cybertrain gem installed? " \
                              "(gem install cybertrain; `cybertrain doctor` checks the toolchain)"
+      end
+
+      # The concern that reads config.cybertrain.forward_session; does
+      # nothing until a controller includes it. One already there is kept
+      # (`generate cybertrain:rails_session` replaces it).
+      def create_rails_session_concern
+        root = Cybertrain::Rails.config.root_path
+        path = root.join(RailsSessionGenerator::CONCERN)
+        return if !root.directory? || path.file?
+
+        copy_file File.join(RailsSessionGenerator.source_root, "rails_session.rb"), path.to_s
       end
 
       def create_initializer
