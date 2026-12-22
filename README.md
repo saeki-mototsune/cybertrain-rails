@@ -193,7 +193,8 @@ there.
 ## Signed-in users
 
 The cybertrain application has its own cookies and secrets, so it cannot
-read Rails' session. Two things let Rails' authentication reach it anyway.
+open Rails' session cookie. Three things let Rails' authentication reach it
+anyway.
 
 **Guard the routes in Rails.** A `cybertrain` route is a Rails route, so
 whatever guards routes guards it before the request is forwarded:
@@ -234,6 +235,97 @@ browser sent is always dropped first, so the value cybertrain reads is
 Rails' own; that holds as long as nothing but Rails reaches the cybertrain
 port (it listens on 127.0.0.1 by default). A value with a line break is
 refused.
+
+**Share part of the session.** `config.cybertrain.forward_session` names the
+session keys cybertrain may read. Rails sends them signed, and a concern in
+the cybertrain application checks and reads them:
+
+```ruby
+# config/initializers/cybertrain.rb
+Rails.application.config.cybertrain.forward_session = %w[user_id locale]
+```
+
+```ruby
+# app/ctrain/app/controllers/application_controller.rb
+class ApplicationController < Cybertrain::Controller
+  include RailsSession
+end
+
+# in an action of any controller
+user_id = rails_session["user_id"]   # "" when Rails sent none
+```
+
+Every value is a String, and a missing one is `""`, which is true in a
+condition: ask `rails_session.key?("user_id")` where Rails code said
+`if session[:user_id]`.
+
+`cybertrain:install` writes the concern
+(`app/ctrain/app/controllers/concerns/rails_session.rb`). For an application
+made before it did, run `bin/rails generate cybertrain:rails_session`. The file
+is a copy, yours to read and change; run the generator again to replace it.
+
+Rails 8's authentication generator and Devise do not keep the user's id
+under a plain session key. A Hash in the list adds values Rails computes:
+
+```ruby
+Rails.application.config.cybertrain.forward_session = [
+  "locale",
+  { "user_id" => ->(request) { request.env["warden"]&.user&.id } }   # Devise
+]
+```
+
+Use it instead of `forward_headers` when:
+
+- code being moved reads several `session[...]` values (list the keys, and
+  write `rails_session["locale"]` for `session[:locale]`);
+- something besides Rails can reach the cybertrain port, such as a front
+  proxy that routes `/cable` or an event stream straight to it, or a server
+  listening on more than 127.0.0.1. A plain `X-User-Id` from there would be
+  believed; `rails_session` is empty unless Rails signed it. (Such a request
+  carries no session at all: Rails has not seen it.)
+- cybertrain's own tests need a signed-in user (below).
+
+What to know:
+
+- **Read-only.** Nothing cybertrain does changes Rails' session, and its own
+  `session` is separate. To write to Rails' session, send the browser to a
+  Rails route that does it.
+- **Only the listed names are sent**, as text: strings, symbols, numbers,
+  `true` and `false` (`"true"`, `"false"`). `nil` is left out. An Array, a
+  Hash, a Time or a record raises `Cybertrain::Rails::Error` naming the key:
+  forward a computed value (an id) in its place. So does a header over 8 KiB.
+- **Reading does not start a session.** A visitor without one gets no
+  header and no cookie. For one who has a session it is loaded, as by any
+  controller that reads it, so Rails' cookie store sends its cookie again.
+- **WebSocket handshakes carry it too**, when Rails relays them. It is
+  checked once, at the handshake.
+- **Signed, not encrypted.** The `X-Cybertrain-Rails-Session` header carries
+  the values in Base64 with an HMAC-SHA256, good for 60 seconds. If the two
+  servers talk over a network others can read, so can the values be. The
+  proxy always drops a header of that name that the browser sent.
+- **The key** is derived from Rails' `secret_key_base` for this use alone and
+  reaches cybertrain as `CYBERTRAIN_RAILS_SESSION_KEY` in every server this
+  gem starts (development, `ctrain:server`, the Puma plugin, tests). A server
+  started any other way needs that variable; this prints its value, which is
+  a secret:
+
+  ```sh
+  bin/rails runner 'puts Cybertrain::Rails.config.forward_session_key'
+  ```
+
+  It changes when `secret_key_base` does, so restart cybertrain then. With a
+  missing or different key every session reads empty and cybertrain logs
+  `Rails' session refused: ...` with the reason.
+
+In cybertrain's own tests, sign a session yourself:
+
+```ruby
+# app/ctrain/test/test_helper.rb, above the requires
+ENV["CYBERTRAIN_RAILS_SESSION_KEY"] ||= "test"
+
+# in a test
+get "/reports", headers: { RailsSession::HEADER => RailsSession.sign({ "user_id" => "5" }) }
+```
 
 ## Development
 
@@ -319,7 +411,7 @@ The callable is asked for every `Cybertrain::Rails::Error` the request
 ends in, not only a server that is down: `BadGateway`, `Unavailable`, and
 the plain `Error` of a mistake in the configuration (a shared database
 cybertrain cannot use, a missing `app/ctrain`, a `forward_headers` value
-with a line break). Answering those from Rails hides them, so report the
+with a line break, a `forward_session` value that cannot be sent). Answering those from Rails hides them, so report the
 error as the examples do, or return nil unless it is one of the two
 (`error.is_a?(Cybertrain::Rails::BadGateway)`).
 
@@ -678,7 +770,8 @@ Rails' handling of the request, which no longer happens:
 
 - `assigns`, `render_template`, `expect_any_instance_of(ArticlesController)`
   and other expectations on the controller;
-- `session[...]` in a request spec: cybertrain has its own session cookie
+- `session[...]` in a request spec: cybertrain has its own session cookie, and
+  only reads what `forward_session` sends of Rails'
   (the response's cookies and what the pages show can be checked);
 - `ActionMailer::Base.deliveries`, `have_enqueued_job`, `have_enqueued_mail`
   for mail cybertrain sends and jobs it enqueues: they happen in its process
@@ -733,6 +826,7 @@ In `config/initializers/cybertrain.rb` or `config/application.rb`:
 | `config.cybertrain.database` | `nil` | a database of database.yml cybertrain uses too (`:primary`; `true` is `:primary`) |
 | `config.cybertrain.schema_after_migrate` | `true` | with a shared database, `db:migrate` and `db:rollback` run `ctrain:schema` in development |
 | `config.cybertrain.forward_headers` | `{}` | headers Rails computes for each forwarded request (see "Signed-in users") |
+| `config.cybertrain.forward_session` | `[]` | session keys, and `{name => callable}` for computed values, sent signed with each forwarded request (see "Signed-in users") |
 | `config.cybertrain.on_unreachable` | `nil` | answers a request the server did not take, in place of the 502/503 error (see "Development") |
 | `config.cybertrain.routes_enabled` | `CYBERTRAIN_ROUTES` (`off`, `0`, `false`: off), else `true` | off, each `cybertrain` route passes the request to the routes drawn after it (see "RSpec") |
 | `config.cybertrain.default_headers` | `true` | add Rails' `config.action_dispatch.default_headers` to proxied responses, where cybertrain sent no header of that name; `false`: none; a Hash: these (see "The headers Rails adds") |
@@ -761,6 +855,9 @@ In `config/initializers/cybertrain.rb` or `config/application.rb`:
   does not answer within `boot_timeout` (inside Rails, by raising
   `BadGateway` or `Unavailable`; see "Development"), or what
   `config.cybertrain.on_unreachable` returns.
+- Drops a browser's `X-Cybertrain-Rails-Session`; sends the session values
+  `config.cybertrain.forward_session` names in it, signed ("Signed-in
+  users").
 - Drops a browser's `X-Cybertrain-Test-Time`; sends Rails' moved clock in
   it in tests ("RSpec").
 - Keeps Zeitwerk out of `app/ctrain`: its Ruby is cybertrain's, not Rails'.
@@ -768,9 +865,8 @@ In `config/initializers/cybertrain.rb` or `config/application.rb`:
 ## Not in this version
 
 - WebSocket over HTTP/2 between the browser (or front proxy) and Rails.
-- Sharing the Rails session itself: the two applications have their own
-  cookies and secrets. Rails can guard the routes and pass the signed-in
-  user along in headers ("Signed-in users").
+- Writing to Rails' session from cybertrain: it reads the values Rails
+  forwards ("Signed-in users").
 - Several cybertrain applications in one Rails application.
 
 ## Tests
@@ -782,4 +878,6 @@ bundle exec rake test
 
 They need `railties`, `actionpack`, `activerecord`, `sqlite3`, `rack`,
 `webrick`, `puma`, `rspec-rails` and `capybara`, and use a stand-in server
-and a stand-in `cybertrain` command, not Spinel.
+and a stand-in `cybertrain` command, not Spinel. The `RailsSession` concern
+the generator writes runs there under CRuby, on what the proxy signed; after
+changing it, also build a cybertrain application that includes it.

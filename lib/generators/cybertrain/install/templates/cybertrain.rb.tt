@@ -37,6 +37,11 @@ Rails.application.configure do
   # (two file descriptors each); 0: none.
   # config.cybertrain.websocket_max_connections = 400
 
+  # What cybertrain may read of Rails' session, by key; a Hash adds values
+  # Rails computes. In app/ctrain, `include RailsSession` in the controller and
+  # read rails_session["user_id"].
+  # config.cybertrain.forward_session = ["locale", { "user_id" => ->(request) { request.session[:user_id] } }]
+
   # Extra environment for the server, such as its secret.
   # config.cybertrain.env = { "CYBERTRAIN_SECRET_KEY_BASE" => ENV["CYBERTRAIN_SECRET_KEY_BASE"] }
 end

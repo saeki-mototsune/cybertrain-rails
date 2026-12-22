@@ -281,6 +281,94 @@ class RailsAppTest < Minitest::Test
     assert_nil seen["headers"]["x-admin"]
   end
 
+  # Reading a session for cybertrain neither starts one nor sets a cookie
+  # for a visitor without one, whatever the store.
+  STORES = {
+    "cookie" => "",
+    "cache" => 'Rails.application.config.cache_store = :memory_store; Rails.application.config.session_store :cache_store'
+  }.freeze
+
+  STORES.each do |store, setup|
+    define_method("test_forward_session_reads_the_#{store}_store") do
+      out = run_in_app(<<~RUBY)
+        require "./config/application"
+        #{setup}
+        Rails.application.config.cybertrain.forward_session = ["user_id", { "agent" => ->(request) { request.user_agent } }]
+        Rails.application.initialize!
+        class HelloController
+          def index
+            session[:user_id] = 42
+            session[:other] = "private"
+            render plain: "signed in"
+          end
+        end
+        require "rack/mock"
+        app = Rack::MockRequest.new(Rails.application)
+        fetch = ->(cookie) { app.get("/ctrain/me", { "HTTP_HOST" => "rails.example", "HTTP_COOKIE" => cookie }.compact) }
+        read = lambda do |response|
+          text = JSON.parse(response.body)["headers"]["x-cybertrain-rails-session"]
+          text && JSON.parse(text.split(".").first.tr("-_", "+/").unpack1("m"))["session"]
+        end
+        anonymous = fetch.call(nil)
+        p read.call(anonymous), anonymous.headers["set-cookie"]
+        cookie = Array(app.get("/hello", "HTTP_HOST" => "rails.example").headers["set-cookie"]).join.split(";").first
+        p read.call(app.get("/ctrain/me", "HTTP_HOST" => "rails.example", "HTTP_COOKIE" => cookie, "HTTP_USER_AGENT" => "test"))
+        again = fetch.call(Array(fetch.call(cookie).headers["set-cookie"]).join.split(";").first || cookie)
+        p read.call(again)
+      RUBY
+      assert_equal ["nil", "nil", { "user_id" => "42", "agent" => "test" }.inspect, { "user_id" => "42" }.inspect],
+                   out.lines.map(&:chomp)
+    end
+  end
+
+  def test_the_forwarded_sessions_key_reaches_the_server_only
+    out = run_in_app(<<~RUBY)
+      require "./config/application"
+      Rails.application.initialize!
+      config = Cybertrain::Rails.config
+      p config.server_env.key?("CYBERTRAIN_RAILS_SESSION_KEY")
+      config.forward_session = ["user_id"]
+      key = config.server_env["CYBERTRAIN_RAILS_SESSION_KEY"]
+      p key.match?(/\\A\\h{64}\\z/), key == config.forward_session_key, key.include?(Rails.application.secret_key_base)
+      p config.cli_env.key?("CYBERTRAIN_RAILS_SESSION_KEY")
+      p Cybertrain::Rails.proxy.inspect.include?(key)
+    RUBY
+    assert_equal %w[false true true false false false], out.lines.map(&:chomp)
+  end
+
+  def test_generators_write_the_rails_session_concern_once
+    root = File.join(@dir, "ctrain")
+    concern = File.join(root, "app/controllers/concerns/rails_session.rb")
+    script = <<~RUBY
+      require "./config/application"
+      Rails.application.initialize!
+      Rails.application.config.cybertrain.root = ENV["ROOT"]
+      require "rails/generators"
+      Rails::Generators.invoke(ENV["NAME"], ENV["ARGS"].split, destination_root: ENV["DEST"])
+    RUBY
+    env = { "ROOT" => root, "DEST" => File.join(@dir, "app") }
+    FileUtils.mkdir_p(File.join(@dir, "app/config"))
+    File.write(File.join(@dir, "app/config/routes.rb"), "Rails.application.routes.draw do\nend\n")
+    install = env.merge("NAME" => "cybertrain:install", "ARGS" => "--skip-new --skip-database --quiet")
+
+    # No application yet: nothing to write it into.
+    run_in_app(script, install)
+    refute File.exist?(concern)
+    out = run_in_app(script, env.merge("NAME" => "cybertrain:rails_session", "ARGS" => "--quiet"))
+    assert_match(/ctrain is missing/, out)
+
+    FileUtils.mkdir_p(root)
+    run_in_app(script, install)
+    template = File.read(File.join(LIB, "generators/cybertrain/rails_session/templates/rails_session.rb"))
+    assert_equal template, File.read(concern)
+    # An edited one is kept by install, replaced by its own generator.
+    File.write(concern, "# mine\n")
+    run_in_app(script, install)
+    assert_equal "# mine\n", File.read(concern)
+    run_in_app(script, env.merge("NAME" => "cybertrain:rails_session", "ARGS" => "--quiet --force"))
+    assert_equal template, File.read(concern)
+  end
+
   def test_test_environment_runs_cybertrain_from_source_in_its_test_environment
     out = run_in_app(<<~RUBY, "RAILS_ENV" => "test")
       require "./config/application"
@@ -369,6 +457,8 @@ class RailsAppTest < Minitest::Test
     run_in_app(<<~RUBY, "DEST" => dest)
       require "./config/application"
       Rails.application.initialize!
+      # Not the fixture's own app/ctrain, which install would write into.
+      Rails.application.config.cybertrain.root = File.join(ENV["DEST"], "app/ctrain")
       require "rails/generators"
       2.times do
         Rails::Generators.invoke("cybertrain:install", %w[--skip-new --skip-database --quiet], destination_root: ENV["DEST"])
