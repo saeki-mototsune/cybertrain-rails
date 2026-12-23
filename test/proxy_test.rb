@@ -81,6 +81,26 @@ class ProxyTest < Minitest::Test
     assert_equal "/api/v20", JSON.parse(CybertrainRailsTest.body_of(proxy.call(env)))["path"]
   end
 
+  # button_to's `method: :delete`: a POST that Rack::MethodOverride makes a
+  # DELETE, with the form as its body. Net::HTTP has no body for a DELETE, and
+  # the server waited for the one its Content-Length announced.
+  def test_forwards_the_body_of_a_delete
+    %w[DELETE OPTIONS GET].each do |verb|
+      _, seen = echo("/articles/1", method: verb, body: "_method=delete&a=1",
+                                    headers: { "CONTENT_TYPE" => "application/x-www-form-urlencoded" })
+      assert_equal [verb, "_method=delete&a=1"], seen.values_at("method", "body")
+    end
+    _, seen = echo("/articles/1", method: "DELETE")
+    assert_equal ["DELETE", ""], seen.values_at("method", "body")
+  end
+
+  def test_forwards_a_chunked_body_of_a_delete
+    env = Rack::MockRequest.env_for("http://rails.example/articles/1", method: "DELETE", input: "a=1",
+                                                                       "HTTP_TRANSFER_ENCODING" => "chunked")
+    env.delete("CONTENT_LENGTH")
+    assert_equal "a=1", JSON.parse(CybertrainRailsTest.body_of(@proxy.call(env)))["body"]
+  end
+
   def test_passes_redirects_through
     response = call("/redirect")
     assert_equal 303, response[0]

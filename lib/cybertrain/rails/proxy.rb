@@ -440,14 +440,16 @@ module Cybertrain
         response.read_body { |chunk| queue << [:chunk, chunk] }
       end
 
+      # Whatever the method: a DELETE has one when it is a form's
+      # (button_to's `method: :delete`), and its Content-Length goes on, so the
+      # server waits for it. Net::HTTP sends a body it is given with any method.
       def attach_body(request, env)
-        return unless request.request_body_permitted?
-
         input = env["rack.input"]
+        length = env["CONTENT_LENGTH"]
         return unless input
+        return unless request.request_body_permitted? || length.to_i.positive? || env.key?("HTTP_TRANSFER_ENCODING")
 
         input.rewind if input.respond_to?(:rewind)
-        length = env["CONTENT_LENGTH"]
         if present?(length)
           request.body_stream = input
         else
