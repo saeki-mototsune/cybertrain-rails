@@ -112,6 +112,7 @@ module Cybertrain
   end
 end
 
+require "cybertrain/rails/in_process"
 require "action_dispatch"
 ActionDispatch::Routing::Mapper.include(Cybertrain::Rails::Routing)
 

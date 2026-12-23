@@ -83,6 +83,11 @@ Each one is an ordinary Rails route whose endpoint is the proxy, so it shows
 in `bin/rails routes`, works inside `scope` and `constraints`, and has a path
 helper (`articles_path`, `feed_path(3)`).
 
+A format after the path goes with it: `cybertrain "/articles"` and `all
+"/reports"` also take `/articles.json` and `/reports.csv` (not
+`cybertrain "/api/v2", strip_prefix: true`, where nothing would be left of
+the path), and `/articlesx` stays Rails'.
+
 The path is forwarded as Rails received it: `/articles/1` reaches the
 cybertrain application as `/articles/1`, so its `config/routes.rb` uses the
 same paths (`resources :articles`). cybertrain has no mount point, so with
@@ -641,6 +646,63 @@ requests fail during the block too (Rails' default, processes, is fine).
 In Rails' test environment `ctrain:migrate` and the server run from
 source with `CYBERTRAIN_ENV=test`, as in development.
 
+### In the test process, without a compile
+
+```ruby
+# config/environments/test.rb
+config.cybertrain.spec_mode = :inprocess
+```
+
+The cybertrain application is then loaded into the test process, beside
+Rails, and run by the same Ruby: nothing is compiled, no server is started,
+a request to a cybertrain route is a method call, and a spec can use the
+application's classes (`Article.create!`). The routes, `forward_headers`,
+`forward_session`, the default headers, `etag: true`, the moved clock, and the
+tests above work as with the server. `CYBERTRAIN_SPEC=server` (or
+`inprocess`) wins over the setting, and `CYBERTRAIN_ROUTES=off` over both. A
+pass in process does not say that the application compiles: keep a run with
+`CYBERTRAIN_SPEC=server` and `cybertrain build` in CI.
+
+The framework comes from the application's own lock file (`cybertrain spin
+flags`). Without the CLI, name the directories of the framework and its
+`spinel-*` packages in `CYBERTRAIN_LOAD_PATH` (separated as in `PATH`) or
+`config.cybertrain.spec_load_path`. `gen/` is written again first when it is
+stale. The application's files are loaded with Rails' bundle, so a library
+that Ruby ships as a gem must be in it (`net-smtp`, which Action Mailer
+brings; `prism` on Ruby 3.2).
+
+**Which class wins.** `Article` can be one class only: cybertrain's. Rails'
+own `app/models/article.rb`, when it is still there, is not loaded, and is
+named on stderr once. `Admin::ReportsController` is, when cybertrain has no
+class of that full name. These stay Rails', and cybertrain's get the prefix
+`Cybertrain` in specs: `ApplicationController`, `ApplicationRecord`,
+`ApplicationJob`, `ApplicationMailer`, `ApplicationHelper`, `I18n` and the
+like, and what you add (a concern or a class both sides still need):
+
+```ruby
+config.cybertrain.spec_keep_rails = %w[Authentication Current]
+```
+
+An initializer that loads a leftover file is an error that names the file.
+
+**The database.** With `config.cybertrain.database` cybertrain connects to
+Rails' test database as it is (each parallel worker's own). Without it,
+cybertrain's test database is made afresh, `storage/test.sqlite3` or, in
+parallel processes, `storage/test-N.sqlite3`; `after_test` empties it as it
+empties Rails'. On MySQL, `config.cybertrain.env`'s `DATABASE_URL` names it,
+and must name another one for each parallel process.
+
+**Errors.** What a cybertrain action raises is raised into the test, as a
+Rails controller's exception is with `config.action_dispatch.show_exceptions`
+`:rescuable` or `:none`. With `:all` the answer is the test server's (500,
+"Internal Server Error"), and the exception goes to stderr. A client's
+fault (a missing parameter) is its 400 in each case.
+
+An event stream or a WebSocket raises an error that says to run the spec
+with `CYBERTRAIN_SPEC=server`. `config.cybertrain.env`'s variables stay set
+in the test process, but for the database's, because the application may
+read them while it answers.
+
 ### Comparing headers with the Rails controller
 
 When a route moves from a Rails controller to cybertrain, the body is easy
@@ -832,6 +894,9 @@ In `config/initializers/cybertrain.rb` or `config/application.rb`:
 | `config.cybertrain.default_headers` | `true` | add Rails' `config.action_dispatch.default_headers` to proxied responses, where cybertrain sent no header of that name; `false`: none; a Hash: these (see "The headers Rails adds") |
 | `config.cybertrain.etag_max_bytes` | `1048576` | the largest body an `etag: true` route reads whole for `Rack::ETag` |
 | `config.cybertrain.websocket_max_connections` | `400` | the most WebSocket connections one Rails process relays; past it 503; `0`: none (see "WebSocket") |
+| `config.cybertrain.spec_mode` | `:server` | in the test environment, `:inprocess` runs the application inside the test process (see "In the test process, without a compile"); `CYBERTRAIN_SPEC` wins |
+| `config.cybertrain.spec_keep_rails` | `[]` | with `:inprocess`, names that stay Rails' |
+| `config.cybertrain.spec_load_path` | `CYBERTRAIN_LOAD_PATH`, else `cybertrain spin flags` | with `:inprocess`, the directories of the framework and its packages |
 | `config.cybertrain.test_clock` | `false` (`true` once tests start the server) | send a moved `Time.now` as `X-Cybertrain-Test-Time` |
 | `Cybertrain::Rails::TestHelper.cleanup` | `:deletion` | after each test that used the server; `nil`: none (see "Cleaning up") |
 | `Cybertrain::Rails::TestHelper.keep_tables` | `[]` | tables the cleanup leaves as they are |
@@ -877,7 +942,16 @@ bundle exec rake test
 ```
 
 They need `railties`, `actionpack`, `activerecord`, `sqlite3`, `rack`,
-`webrick`, `puma`, `rspec-rails` and `capybara`, and use a stand-in server
+`webrick`, `puma`, `rspec-rails`, `capybara` and `net-smtp`, and use a stand-in server
 and a stand-in `cybertrain` command, not Spinel. The `RailsSession` concern
 the generator writes runs there under CRuby, on what the proxy signed; after
 changing it, also build a cybertrain application that includes it.
+
+The tests of `spec_mode = :inprocess` run a real cybertrain application and
+are skipped unless `CYBERTRAIN_LOAD_PATH` names the framework and its
+packages:
+
+```sh
+CYBERTRAIN_LOAD_PATH=/src/CyberTrain:/src/spinel-http:/src/spinel-mysql:/src/spinel-telemetry \
+  bundle exec ruby -Itest test/in_process_test.rb
+```

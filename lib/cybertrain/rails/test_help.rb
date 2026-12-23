@@ -103,8 +103,18 @@ module Cybertrain
       @keep_tables = []
 
       # In the cybertrain application's tmp/: held while a test process
-      # migrates and starts its server.
-      START_LOCK = "tmp/cybertrain-rails-test.lock".freeze
+      # migrates and starts its server. Each `cybertrain server` builds the
+      # application when its binary is stale, and nothing else keeps the
+      # workers' builds apart: together, every worker compiled the same
+      # build/bin/NAME at once. The first to hold the lock builds; the
+      # others then find the binary current and only start it.
+      START_LOCK = Configuration::START_LOCK
+
+      # Rails' parallel workers are forked: each boots its own application
+      # (config.spec_mode :inprocess).
+      if defined?(::ActiveSupport::Testing::Parallelization)
+        ::ActiveSupport::Testing::Parallelization.after_fork_hook { |number| InProcess.worker = number }
+      end
 
       class << self
         # What runs after each test that used the server: :deletion (the
@@ -151,6 +161,7 @@ module Cybertrain
           return unless Cybertrain::Rails.config.routes_enabled?
 
           clean_database! if cleanup == :deletion
+          InProcess.after_test if InProcess.enabled?
         end
 
         # Starts the server for this test process, once. CTRAIN_TEST_PORT
@@ -161,9 +172,13 @@ module Cybertrain
         # turned on: while a test moves Time.now (travel_to, freeze_time),
         # each request carries it in X-Cybertrain-Test-Time and the server
         # handles the request at that time (to the second).
+        #
+        # With config.spec_mode :inprocess there is no server: the
+        # application is booted in this process.
         def start_server
           @mutex.synchronize do
             return if @started
+            return InProcess.boot! if InProcess.enabled?
             # A server that did not start (a build that failed, mostly) is
             # not started again for every test after it: each try would
             # compile the application again to fail the same way.
@@ -176,7 +191,7 @@ module Cybertrain
             config.spawn = true
             config.boot_timeout = [config.boot_timeout.to_i, BOOT_TIMEOUT].max
             begin
-              one_start_at_a_time(config) do
+              config.one_start_at_a_time do
                 if config.database?
                   follow_parallel_worker(config)
                 else
@@ -219,7 +234,7 @@ module Cybertrain
               closed.bind(Addrinfo.tcp(config.host, 0))
               config.port = closed.local_address.ip_port
               config.spawn = false
-              yield
+              InProcess.unreachable { yield }
             ensure
               config.port = port
               config.spawn = spawn
@@ -296,38 +311,11 @@ module Cybertrain
           KEPT_TABLES.include?(name) || name.match?(KEPT_PATTERN) || keep_tables.include?(name)
         end
 
-        # Rails' parallel test workers each connect to a database of their
-        # own (storage/test.sqlite3-0, -1...): point cybertrain at the one
-        # this process uses, not at database.yml's.
+        # Points cybertrain at the database this process uses, which is not
+        # database.yml's in one of Rails' parallel workers.
         def follow_parallel_worker(config)
-          return unless defined?(::ActiveRecord::Base) && ::ActiveRecord::Base.connected?
-
-          db_config = ::ActiveRecord::Base.connection_db_config
-          return unless db_config.name.to_s == config.database_name
-
-          variables = Database.env_for(db_config.configuration_hash, root: config.rails_root)
-          config.env = variables.merge(config.env.to_h { |k, v| [k.to_s, v] })
-        end
-
-        # Runs the block with the application's start lock held, so that
-        # parallel test processes (Rails' parallelize, parallel_tests) start
-        # their servers one after another. Each `cybertrain server` builds
-        # the application when its binary is stale, and nothing else keeps
-        # the workers' builds apart: together, every worker compiled the
-        # same build/bin/NAME at once. The first to hold the lock builds;
-        # the others then find the binary current and only start it. An
-        # application directory that is missing is left to the supervisor
-        # to report.
-        def one_start_at_a_time(config)
-          root = config.root_path
-          return yield unless root.directory?
-
-          path = root.join(START_LOCK)
-          path.dirname.mkpath
-          File.open(path, File::RDWR | File::CREAT) do |lock|
-            lock.flock(File::LOCK_EX)
-            yield
-          end
+          variables = config.connected_database_env
+          config.env = variables.merge(config.env.to_h { |k, v| [k.to_s, v] }) unless variables.empty?
         end
 
         def migrate(config)

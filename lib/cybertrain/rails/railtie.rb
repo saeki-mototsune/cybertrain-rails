@@ -22,6 +22,20 @@ module Cybertrain
         ::Rails.autoloaders.each { |loader| loader.ignore(root) }
       end
 
+      # config.spec_mode :inprocess: Rails' files of the classes that moved
+      # to the cybertrain application are kept from Zeitwerk, which must hear
+      # of it before it is set up; after the application's initializers,
+      # which may hold its inflections and config.cybertrain's settings.
+      initializer "cybertrain.ignore_leftovers", after: :load_config_initializers, before: :setup_main_autoloader do
+        InProcess.ignore_leftovers!(::Rails.autoloaders) if InProcess.enabled?
+      end
+
+      # Then the application is loaded before Rails eager loads, or anything
+      # refers to one of its classes. The first of the application's
+      # to_prepare blocks, since a railtie's are added first; once, whatever
+      # Rails reloads.
+      config.to_prepare { InProcess.load! if InProcess.enabled? }
+
       # With a shared database, cybertrain's own tables (cybertrain_jobs,
       # cybertrain_cache...) live in Rails' database too: keep them out of
       # Rails' db/schema.rb, as cybertrain keeps them out of its own.

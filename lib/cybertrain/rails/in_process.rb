@@ -1,0 +1,275 @@
+require "open3"
+
+module Cybertrain
+  module Rails
+    # The cybertrain application inside the test process, beside Rails, in
+    # place of the compiled test server (config.spec_mode = :inprocess in
+    # config/environments/test.rb): specs call its classes, and a request to
+    # a cybertrain route is a method call.
+    #
+    # The framework's loader (Cybertrain::Preview::Embedded) runs the
+    # application's source under this Ruby, with what Rails defines too
+    # (ApplicationController, I18n, Integer#days) kept apart. This module is
+    # what the loader needs from Rails: where the framework is (load_path),
+    # which of Rails' files are leftovers of what moved (Leftovers), the
+    # environment and the test database. The railtie calls ignore_leftovers!
+    # and load! while Rails boots; the application itself boots, on the test
+    # database, with the first request or test that needs it (boot!).
+    #
+    # Not the compiled program: that the application compiles, and streams
+    # and WebSockets, are for a run with CYBERTRAIN_SPEC=server.
+    module InProcess
+      # The specs cannot run in process as they are set up, or need the
+      # server. Raised into the test: neither Rails nor
+      # config.on_unreachable answers for it.
+      class Error < Cybertrain::Rails::Error; end
+
+      LOADER = "cybertrain/preview/embedded".freeze
+      # The variables that name a database: the application's alone, never
+      # Rails'.
+      DATABASE_VARIABLES = %w[CYBERTRAIN_DATABASE CYBERTRAIN_TEST_DATABASE DATABASE_URL].freeze
+
+      # Loading and booting, once each, whichever thread asks first
+      # (Capybara's server has its own).
+      LOCK = Monitor.new
+      # One request at a time while the clock is moved: the application's
+      # clock is the process's.
+      CLOCK_LOCK = Monitor.new
+      private_constant :LOCK, :CLOCK_LOCK
+
+      @loaded = false
+      @app = nil
+      @failed = nil
+      @leftovers = nil
+      @worker = nil
+      @packages = nil
+      @unreachable = false
+
+      class << self
+        # The number of this process among Rails' parallel test workers.
+        attr_writer :worker
+
+        # In Rails' test environment, with the mode set and the cybertrain
+        # routes on.
+        def enabled?
+          config = Rails.config
+          config.test? && config.routes_enabled? && config.spec_mode == :inprocess
+        end
+
+        # Keeps Zeitwerk from the Rails files of classes the cybertrain
+        # application defines, and lists them on stderr. Before the main
+        # autoloader is set up: a file ignored later comes back with a
+        # reload. Returns their paths.
+        def ignore_leftovers!(autoloaders)
+          remember_failure do
+            require_loader
+            @leftovers = Leftovers.new(Rails.config, renamed)
+            files = @leftovers.ignore!(autoloaders)
+            root = "#{Rails.config.rails_root}/"
+            files.each do |file|
+              warn "[cybertrain] not loaded, the cybertrain application has its class: #{file.delete_prefix(root)}"
+            end
+            files
+          end
+        end
+
+        # Loads the framework and the application, once: gen/ is written
+        # again first when it is stale. No database is opened.
+        def load!
+          LOCK.synchronize do
+            return if @loaded
+
+            remember_failure do
+              require_loader
+              config = Rails.config
+              @leftovers&.check_unloaded!
+              refresh_generated_files(config)
+              load_application(config)
+              @leftovers&.attach_directories!
+              @loaded = true
+            end
+          end
+          nil
+        end
+
+        # Boots the application, once, on Rails' test database when
+        # config.database shares it, else on cybertrain's own, made afresh.
+        # Returns it.
+        def boot!
+          LOCK.synchronize do
+            return @app if @app
+
+            load!
+            remember_failure do
+              Rails.config.test_clock = true
+              with_test_database { @app = loader.boot(database: Rails.config.database? ? :shared : :own) }
+            end
+          end
+        end
+
+        # Runs a request: [status, {lowercase name => [values]}, [body]], as
+        # the server would have sent it over HTTP. What the application
+        # raises is raised; with a block, it is given to the block, and the
+        # answer is the server's 500 when the block returns.
+        def call(method, path, headers, body, remote_addr)
+          raise BadGateway, "cybertrain is out of reach (server_unreachable)" if @unreachable
+
+          app = boot!
+          request = Cybertrain::Request.new(method, path, headers, body, remote_addr)
+          Exchange.new(app, request).run { |error| block_given? ? yield(error) : raise(error) }
+        end
+
+        # After a test that went through cybertrain
+        # (TestHelper.after_test, which has cleaned Rails' database, the
+        # shared one included): cybertrain's own database, with the same
+        # settings.
+        def after_test
+          return if @app.nil? || Rails.config.database? || TestHelper.cleanup != :deletion
+
+          loader.clean_database!(keep: TestHelper.keep_tables)
+        end
+
+        # Runs the block with every request failing as if no server
+        # listened (TestHelper.server_unreachable).
+        def unreachable
+          before = @unreachable
+          @unreachable = true
+          yield
+        ensure
+          @unreachable = before
+        end
+
+        # The directories of the framework and its packages.
+        def load_path
+          config = Rails.config
+          given = config.spec_load_path || ENV.fetch("CYBERTRAIN_LOAD_PATH", nil)
+          given = given.split(File::PATH_SEPARATOR) if given.is_a?(String)
+          given = Array(given).map(&:to_s).reject(&:empty?)
+          given = spin_load_path(config) if given.empty?
+          missing = given.find { |dir| !File.directory?(dir) }
+          raise Error, "cybertrain's load path: #{missing} is not a directory" if missing
+
+          given.map { |dir| File.expand_path(dir) }
+        end
+
+        # What an error says of a request only the server can answer.
+        def needs_server(what)
+          "#{what}, which config.cybertrain.spec_mode = :inprocess cannot answer: " \
+            "run this spec with CYBERTRAIN_SPEC=server"
+        end
+
+        private
+
+        def loader = Cybertrain::Preview::Embedded
+
+        # The constants that stay Rails', by name.
+        def renamed
+          loader::ALWAYS_RENAMED.map(&:to_s) | Array(Rails.config.spec_keep_rails).map(&:to_s)
+        end
+
+        # A set-up that failed fails every test after it with the same
+        # error, without another try.
+        def remember_failure
+          raise @failed if @failed
+
+          yield
+        rescue Rails::Error => e
+          raise @failed = e
+        rescue StandardError => e
+          raise @failed = Error.new("the cybertrain application cannot run in this process: #{e.message} (#{e.class})")
+        end
+
+        def require_loader
+          return if @packages
+
+          @packages = load_path
+          # The loader puts them there too; its search for the packages, and
+          # this require, come before.
+          $LOAD_PATH.unshift(*@packages)
+          if @packages.none? { |dir| File.file?(File.join(dir, "#{LOADER}.rb")) }
+            raise Error, "there is no #{LOADER} in #{@packages.join(", ")}: config.cybertrain.spec_mode = :inprocess " \
+                         "needs a cybertrain release that has it (or run with CYBERTRAIN_SPEC=server)"
+          end
+          require LOADER
+        end
+
+        # The -I directories of `spin flags`, as the CLI's own development
+        # server reads them: unquoted, each up to the next flag.
+        def spin_load_path(config)
+          command = [config.cli, "spin", "flags"]
+          output, errors, status = Open3.capture3(Rails.outside_bundle, *command, chdir: config.root_path.to_s)
+          raise Error, "`#{command.join(" ")}` failed in #{config.root_path}:\n#{errors}" unless status.success?
+
+          flags = output.strip.split(/\s+(?=-)/).select { |flag| flag.start_with?("-I") }
+          flags.map { |flag| flag.delete_prefix("-I").strip } - ["", config.root_path.to_s, config.root_path.realpath.to_s]
+        rescue SystemCallError => e
+          raise Error, "`#{command.join(" ")}` could not run in #{config.root_path} (#{e.message}): install cybertrain, " \
+                       "or name the framework's directory and its packages' in CYBERTRAIN_LOAD_PATH"
+        end
+
+        def refresh_generated_files(config)
+          root = config.root_path.to_s
+          config.one_start_at_a_time { loader.generate!(root) unless loader.gen_current?(root) }
+        end
+
+        def load_application(config)
+          root = config.root_path.to_s
+          env = config.server_env.merge("CYBERTRAIN_TEST_CLOCK" => "1")
+          adapter = Database.application_kind(root, config.app_name) || :sqlite
+          loader.load(root: root, packages: @packages, env: env, rename: Array(config.spec_keep_rails), adapter: adapter)
+          export(config)
+        rescue LoadError => e
+          raise Error, "#{e.message}: the cybertrain application's files are loaded with this bundle. " \
+                       "A library Ruby ships as a gem must be in the Gemfile's test group " \
+                       "(net/smtp is gem \"net-smtp\")"
+        rescue TypeError => e
+          # "superclass mismatch for class Session", "Billing is not a class".
+          raise Error, "#{e.message} (#{e.backtrace&.first}): this process has that name already, from Rails or a gem. " \
+                       "Name it in config.cybertrain.spec_keep_rails, and cybertrain's gets another name in specs"
+        end
+
+        # The application may read config.env's variables, and the key of
+        # the forwarded session, while it answers: they stay in this
+        # process's environment, but for a database's.
+        def export(config)
+          kept = config.extra_env
+          kept[ForwardedSession::KEY_VARIABLE] = config.forward_session_key if config.forward_session?
+          kept.except(*DATABASE_VARIABLES).each { |name, value| ENV[name] ||= value }
+        end
+
+        # The configuration was read when the application was loaded, maybe
+        # before this process was forked: names the database it has now.
+        def with_test_database
+          config = Rails.config
+          own = config.database? ? {} : own_database_env(config)
+          variables = config.connected_database_env.merge(own)
+          settings = Cybertrain.config
+          settings.database_url = variables["DATABASE_URL"] if variables.key?("DATABASE_URL")
+          settings.database_path = variables["CYBERTRAIN_DATABASE"] if variables.key?("CYBERTRAIN_DATABASE")
+          before = ENV.fetch("CYBERTRAIN_TEST_DATABASE", nil)
+          ENV["CYBERTRAIN_TEST_DATABASE"] = own["CYBERTRAIN_TEST_DATABASE"] unless own.empty?
+          yield
+        ensure
+          ENV["CYBERTRAIN_TEST_DATABASE"] = before unless own.nil? || own.empty?
+        end
+
+        # Each of several test processes (parallel_tests' TEST_ENV_NUMBER,
+        # Rails' workers) makes its own database afresh: a SQLite file
+        # beside storage/test.sqlite3, unless config.env names one. (A MySQL
+        # database is the application's to create and name.)
+        def own_database_env(config)
+          number = @worker || ENV["TEST_ENV_NUMBER"].to_s
+          given = ENV.key?("CYBERTRAIN_TEST_DATABASE") || config.extra_env.keys.intersect?(DATABASE_VARIABLES)
+          return {} if number.to_s.empty? || given
+          return {} if Database.application_kind(config.root_path, config.app_name) == :mysql
+
+          path = "storage/test-#{number}.sqlite3"
+          { "CYBERTRAIN_DATABASE" => path, "CYBERTRAIN_TEST_DATABASE" => path }
+        end
+      end
+    end
+  end
+end
+
+require "cybertrain/rails/in_process/leftovers"
+require "cybertrain/rails/in_process/exchange"

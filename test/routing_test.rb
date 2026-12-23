@@ -96,6 +96,41 @@ class RoutingTest < Minitest::Test
     assert_equal "/any/thing", get(routes, "/any/thing")[1]["path"]
   end
 
+  # Rails' own `resources` answer /reports.json; so do these.
+  def test_a_format_reaches_the_application_too
+    routes = draw do
+      cybertrain "/reports"
+      cybertrain "/users/:id/feed", constraints: { id: /\d+/ }
+      cybertrain { all "/files", as: :files }
+      cybertrain("/v1", strip_prefix: true) { all "/things" }
+      cybertrain "/v2", strip_prefix: true
+    end
+    assert_equal "/reports.json", get(routes, "/reports.json")[1]["path"]
+    assert_equal "/reports.turbo_stream", get(routes, "/reports.turbo_stream", method: "POST")[1]["path"]
+    assert_equal 404, get(routes, "/reportsx")[0]
+    assert_equal 404, get(routes, "/reports.")[0]
+    assert_equal "/users/5/feed.json", get(routes, "/users/5/feed.json")[1]["path"]
+    assert_equal 404, get(routes, "/users/a/feed.json")[0]
+    assert_equal "/files.json", get(routes, "/files.json")[1]["path"]
+    assert_equal "/things.json", get(routes, "/v1/things.json")[1]["path"]
+    # Without the prefix nothing is left for the format to belong to.
+    assert_equal 404, get(routes, "/v2.json")[0]
+    assert_equal ["/reports", "/files"], [routes.url_helpers.reports_path, routes.url_helpers.files_path]
+    assert_equal %w[files reports things v2], routes.named_routes.names.map(&:to_s).sort
+  end
+
+  def test_a_formats_route_has_the_options_of_its_path
+    routes = draw do
+      cybertrain "/reports", via: :get, constraints: ->(request) { request.params["ok"] == "1" }
+      cybertrain "/fixed", etag: true
+    end
+    assert_equal "/reports.json", get(routes, "/reports.json?ok=1")[1]["path"]
+    assert_equal 404, get(routes, "/reports.json")[0]
+    assert_equal 404, get(routes, "/reports.json?ok=1", method: "POST")[0]
+    formats = routes.routes.select { |route| route.path.spec.to_s.start_with?("/fixed") }
+    assert_equal [true], formats.map { |route| route.app.app.etag }.uniq
+  end
+
   def test_needs_a_path_or_a_block
     assert_raises(ArgumentError) { draw { cybertrain } }
   end

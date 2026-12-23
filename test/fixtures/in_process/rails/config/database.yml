@@ -1,0 +1,3 @@
+test:
+  adapter: sqlite3
+  database: <%= ENV["DB_PATH"] || "storage/rails_test.sqlite3" %>

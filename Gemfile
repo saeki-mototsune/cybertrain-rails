@@ -14,3 +14,6 @@ gem "puma"
 # its system spec needs Capybara, on the rack_test driver).
 gem "rspec-rails"
 gem "capybara"
+# What the cybertrain framework requires of Ruby's bundled gems, as a Rails
+# application with Action Mailer has it (test/in_process_test.rb).
+gem "net-smtp"

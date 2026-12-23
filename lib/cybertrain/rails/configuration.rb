@@ -119,6 +119,22 @@ module Cybertrain
       # it a handshake is answered 503. 0: none. Each takes two of the
       # process's file descriptors (`ulimit -n`, often 1024) and no thread.
       attr_accessor :websocket_max_connections
+      # With spec_mode :inprocess, the classes of the cybertrain application
+      # whose name stays Rails' in the test process, besides the ones that
+      # always do (ApplicationController, ApplicationRecord, I18n...):
+      # %w[Current]. cybertrain's are called CybertrainCurrent there.
+      attr_accessor :spec_keep_rails
+      # With spec_mode :inprocess, the directories of the cybertrain
+      # framework and its spinel-* packages (an Array, or a String as in
+      # PATH). nil: CYBERTRAIN_LOAD_PATH, else what `cybertrain spin flags`
+      # names in the application.
+      attr_accessor :spec_load_path
+
+      SPEC_MODES = %i[server inprocess].freeze
+
+      # Held while one of several test processes brings the application up to
+      # date, in its tmp/.
+      START_LOCK = "tmp/cybertrain-rails-test.lock".freeze
 
       def initialize
         @root = "app/ctrain"
@@ -144,6 +160,33 @@ module Cybertrain
         @default_headers = true
         @etag_max_bytes = 1024 * 1024
         @websocket_max_connections = 400
+        @spec_mode = :server
+        @spec_keep_rails = []
+        @spec_load_path = nil
+      end
+
+      # What answers the cybertrain routes in Rails' test environment:
+      # :server (the default), the compiled test server; :inprocess, the
+      # application itself, loaded into the test process beside Rails (see
+      # InProcess). CYBERTRAIN_SPEC=server or inprocess wins over the
+      # setting.
+      def spec_mode
+        given = ENV["CYBERTRAIN_SPEC"].to_s.strip
+        return @spec_mode if given.empty?
+
+        mode = given.downcase.to_sym
+        return mode if SPEC_MODES.include?(mode)
+
+        raise Error, "CYBERTRAIN_SPEC takes server or inprocess, not #{given.inspect}"
+      end
+
+      def spec_mode=(value)
+        mode = value.to_s.to_sym
+        unless SPEC_MODES.include?(mode)
+          raise Error, "config.cybertrain.spec_mode takes :server or :inprocess, not #{value.inspect}"
+        end
+
+        @spec_mode = mode
       end
 
       # A setting read from the environment: off, 0, false and no turn it
@@ -317,6 +360,34 @@ module Cybertrain
         kind = Database.kind_of(hash[:adapter])
         Database.check_application!(kind, root_path, app_name) if root_path.join("spin.toml").file?
         Database.env_for(hash, root: rails_root)
+      end
+
+      # database_env for the database this process is connected to: Rails'
+      # parallel test workers each have one of their own
+      # (storage/test.sqlite3-0, -1...), which database.yml does not name.
+      # {} when that is not the shared database, or nothing is connected.
+      def connected_database_env
+        return {} unless database? && defined?(::ActiveRecord::Base) && ::ActiveRecord::Base.connected?
+
+        db_config = ::ActiveRecord::Base.connection_db_config
+        return {} unless db_config.name.to_s == database_name
+
+        Database.env_for(db_config.configuration_hash, root: rails_root)
+      end
+
+      # Runs the block with the application's start lock held, so that
+      # parallel test processes (Rails' parallelize, parallel_tests) bring it
+      # up to date one after another. An application directory that is
+      # missing is left to the block to report.
+      def one_start_at_a_time
+        return yield unless root_path.directory?
+
+        path = root_path.join(START_LOCK)
+        path.dirname.mkpath
+        File.open(path, File::RDWR | File::CREAT) do |lock|
+          lock.flock(File::LOCK_EX)
+          yield
+        end
       end
 
       def rails_root

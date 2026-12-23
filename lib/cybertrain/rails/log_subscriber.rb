@@ -15,10 +15,11 @@ module Cybertrain
     # for an application's own subscribers (APM, metrics):
     #
     # - request.cybertrain: method, path (as Rails received it),
-    #   upstream_path (as sent), host, port, status (nil when there was no
-    #   response), exception (Rails' convention). The duration ends when
-    #   the response's headers arrive: the body streams after the event
-    #   (a WebSocket's event has status 101 and ends with its handshake).
+    #   upstream_path (as sent), host, port (both nil with spec_mode
+    #   :inprocess), status (nil when there was no response), exception
+    #   (Rails' convention). The duration ends when the response's headers
+    #   arrive: the body streams after the event (a WebSocket's event has
+    #   status 101 and ends with its handshake).
     # - start_server.cybertrain: command, dir, port, pid.
     class LogSubscriber < ActiveSupport::LogSubscriber
       def request(event)
@@ -33,8 +34,9 @@ module Cybertrain
                     else
                       "no response"
                     end
+          where = payload[:port] ? "#{payload[:host]}:#{payload[:port]}" : "in process"
           "  Proxied #{payload[:method]} #{payload[:upstream_path]} to cybertrain " \
-            "#{payload[:host]}:#{payload[:port]} -> #{outcome} in #{event.duration.round(1)}ms"
+            "#{where} -> #{outcome} in #{event.duration.round(1)}ms"
         end
       end
 
