@@ -58,6 +58,28 @@ RSpec.describe Article, type: :model do
       article.errors.add(:base, :invalid)
       expect(article.errors[:base]).to eq ["is invalid"]
     end
+
+    it "reads message: as Rails does" do
+      errors = Article.new.errors
+      errors.add(:title)
+      errors.add(:title, :blank, message: "own")
+      errors.add(:title, :blank, message: :taken)
+      errors.add(:title, :too_short, count: 3, message: "at least %{count}")
+      errors.add(:title, :blank, message: ->(_record, data) { "#{data[:attribute]} is odd" })
+      errors.add(:title, ->(_record, _data) { "computed" })
+      expect(errors[:title]).to eq ["is invalid", "own", "has already been taken", "at least 3", "Title is odd", "computed"]
+      expect(errors.added?(:title, :blank)).to be true
+      expect(errors.generate_message(:title, :blank, message: "own")).to eq "own"
+      expect(errors.generate_message(:title, :blank)).to eq "can't be blank"
+    end
+
+    it "shows a translation that is missing" do
+      errors = Article.new.errors
+      # The application raises for one in the test environment.
+      expect { errors.add(:title, :no_such_type) }.to raise_error(/translation missing: .*no_such_type/)
+      expect(errors.added?(:title, :no_such_type)).to be false
+      expect(errors).to be_empty
+    end
   end
 
   describe "exceptions" do
@@ -158,6 +180,16 @@ RSpec.describe Article, type: :model do
   end
 
   describe "application code" do
+    it "adds an error by its text alone" do
+      product = Product.new
+      expect { product.refuse_name }.to raise_error(ArgumentError, /given 1, expected 2/)
+      expect { product.refuse_name_by_type }.to raise_error(Cybertrain::Rails::InProcess::Error, /errors\.add\(:name, :blank\).*takes the message's text/)
+      expect(product.errors).to be_empty
+      expect(product.errors.added?(:name, :blank)).to be false
+      product.refuse_name_in_words
+      expect(product.errors[:name]).to eq ["is odd"]
+    end
+
     it "gets none of it" do
       product = Product.new(name: nil).tap(&:valid?)
       expect { product.nameless? }.to raise_error(NoMethodError, /undefined method [`']added\?' for/)
@@ -165,5 +197,11 @@ RSpec.describe Article, type: :model do
       expect(Product.only?([])).to be false
       expect(Product.all).to eq []
     end
+  end
+
+  # belong_to(:article).optional would pass on any parent.
+  it "asks that a gem still has the method it replaces" do
+    expect { Cybertrain::Rails::RSpec::Compatibility.replace(Class.new, :submatcher_passes?, Module.new) }
+      .to raise_error(Cybertrain::Rails::InProcess::Error, /has no submatcher_passes\?/)
   end
 end

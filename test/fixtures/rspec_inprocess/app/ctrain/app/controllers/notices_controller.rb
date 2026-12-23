@@ -45,6 +45,15 @@ class NoticesController < ApplicationController
     raise Closed, "closed"
   end
 
+  def fresh = head(200)
+
+  def mailed
+    NoticeMailer.sold("a@example.com").deliver_now
+    head 204
+  end
+
+  def absent = head(404)
+
   # Another controller's path, under this one's name too (config/routes.rb).
   def taken = head(200)
 

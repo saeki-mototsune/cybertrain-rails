@@ -14,8 +14,7 @@ module Cybertrain
             parts = segments.map do |part|
               next part unless part.start_with?(":", "*")
 
-              value = params.fetch(part[1..])
-              value = value.respond_to?(:to_param) ? value.to_param.to_s : value.to_s
+              value = Routes.text(params.fetch(part[1..]))
               pieces = part.start_with?("*") ? value.split("/") : [value]
               pieces.map { |piece| ERB::Util.url_encode(piece) }.join("/")
             end
@@ -41,10 +40,15 @@ module Cybertrain
             name = controller.is_a?(String) ? controller : controller_name(controller)
             verb = "GET" if verb == "HEAD"
             to_action = all.select { |route| route.controller == name && route.action == action.to_s }
-            usable = to_action.select { |route| route.verb == verb && (route.keys - params.keys).empty? }
+            # A parameter without a text is a missing one, as it is to Rails.
+            given = params.reject { |_, value| text(value).empty? }.keys
+            usable = to_action.select { |route| route.verb == verb && (route.keys - given).empty? }
             usable.max_by.with_index { |route, index| [route.keys.size, -index] } ||
               raise(::ActionController::UrlGenerationError, missing(name, action, verb, params, to_action))
           end
+
+          # What a path has for a parameter.
+          def text(value) = value.respond_to?(:to_param) ? value.to_param.to_s : value.to_s
 
           # name_path and name_url of each named route, as the application
           # has them. A route Rails answers itself has its own helper of the

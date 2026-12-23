@@ -68,10 +68,15 @@ module Cybertrain
           # said it uses cybertrain included (rspec.rb).
           attr_writer :commits
 
+          # Told of every statement of the application's that may leave a row
+          # (rspec/context_rows.rb).
+          attr_writer :observer
+
           # Once the application is loaded: its test helpers, for the
           # subsystems it has. The top-level methods they and the framework's
           # harness define (assert_equal, travel_to, setup) are for its own
-          # test programs: a spec has its own, or none.
+          # test programs, whose runner reads what they note: a spec has its
+          # own, or none.
           def load_helpers
             HELPERS.each do |name|
               loaded = $LOADED_FEATURES.any? { |file| file.end_with?("/cybertrain/#{name}.rb") }
@@ -79,7 +84,7 @@ module Cybertrain
             end
             Object.private_instance_methods(false).each do |name|
               file = Object.instance_method(name).source_location&.first
-              Object.send(:remove_method, name) if file && file.include?("/cybertrain/test/")
+              Object.send(:remove_method, name) if file && test_file?(file)
             end
           end
 
@@ -93,7 +98,10 @@ module Cybertrain
 
           def before_statement(sql)
             leave_rails_transaction unless sql.match?(NO_LOCK)
-            @wrote = true unless sql.match?(NO_ROWS)
+            return if sql.match?(NO_ROWS)
+
+            @wrote = true
+            @observer&.wrote(:cybertrain, sql)
           end
 
           def sqlite? = Database.kind_of(::ActiveRecord::Base.connection_db_config.adapter) == :sqlite
@@ -170,6 +178,19 @@ module Cybertrain
             end
           end
 
+          # Every row, whoever wrote it (InProcess.clean_database!).
+          def clean_database!
+            Cybertrain::Preview::Embedded.clean_database!(keep: TestHelper.keep_tables) unless Rails.config.database?
+            Cybertrain::DB.with do |connection|
+              tables = Cybertrain::Test::Database::FRAMEWORK_TABLES & Cybertrain::DB::Dialect.table_names(connection)
+              (tables - TestHelper.keep_tables).each do |table|
+                Cybertrain::DB::Dialect.test_database_clear_table(connection, table)
+              end
+            end
+            @wrote = false
+            @committed = false
+          end
+
           # The state in memory.
           def reset
             Cybertrain::Test.case_cleanup
@@ -188,17 +209,15 @@ module Cybertrain
           end
 
           def clean_rows
-            return unless dirty? && TestHelper.cleanup
+            clean_database! if dirty? && TestHelper.cleanup
+          end
 
-            Cybertrain::Preview::Embedded.clean_database!(keep: TestHelper.keep_tables) unless Rails.config.database?
-            Cybertrain::DB.with do |connection|
-              tables = Cybertrain::Test::Database::FRAMEWORK_TABLES & Cybertrain::DB::Dialect.table_names(connection)
-              (tables - TestHelper.keep_tables).each do |table|
-                Cybertrain::DB::Dialect.test_database_clear_table(connection, table)
-              end
-            end
-            @wrote = false
-            @committed = false
+          def test_file?(file)
+            file = File.realpath(file)
+            InProcess.framework_file?(file) && file.match?(%r{/cybertrain/test(?:\.rb\z|/)})
+          rescue SystemCallError
+            # An eval's.
+            false
           end
 
           # The harness records what a hook raises in place of raising it.

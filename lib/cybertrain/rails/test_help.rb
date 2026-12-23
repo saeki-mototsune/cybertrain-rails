@@ -166,6 +166,11 @@ module Cybertrain
           ::ActiveRecord::FixtureSet.reset_cache if defined?(::ActiveRecord::FixtureSet)
         end
 
+        # Whether clean_database! leaves a table as it is.
+        def kept_table?(name)
+          KEPT_TABLES.include?(name) || name.match?(KEPT_PATTERN) || keep_tables.include?(name)
+        end
+
         # The teardown of a test that included the module (and the RSpec
         # tag's after hook).
         def after_test
@@ -337,10 +342,6 @@ module Cybertrain
                           "cybertrain #{actual ? actual.inspect : "none"}"
           end
           mismatches
-        end
-
-        def kept_table?(name)
-          KEPT_TABLES.include?(name) || name.match?(KEPT_PATTERN) || keep_tables.include?(name)
         end
 
         # Points cybertrain at the database this process uses, which is not

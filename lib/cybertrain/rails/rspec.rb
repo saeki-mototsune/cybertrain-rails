@@ -82,7 +82,10 @@ module Cybertrain
           config.before(:each, cybertrain: true) { Cybertrain::Rails::TestHelper.start_server }
           # Last of the after hooks, once Capybara and the example's own hooks
           # are done with the database.
-          config.append_after(:each, cybertrain: true) { Cybertrain::Rails::TestHelper.after_test }
+          config.append_after(:each, cybertrain: true) do
+            ContextRows.lost if RSpec.context_rows? && Cybertrain::Rails::TestHelper.cleanup == :deletion
+            Cybertrain::Rails::TestHelper.after_test
+          end
         end
 
         # Whether a group is of a controller of the application.
@@ -109,6 +112,9 @@ module Cybertrain
           InProcess.enabled? && TestHelper.cleanup == :transaction && !Cybertrain::Rails.config.database?
         end
 
+        # Whether rows written outside the examples are watched.
+        def context_rows? = const_defined?(:ContextRows, false)
+
         # After every example, once rspec-rails has rolled its transaction
         # back. A tagged one has been cleaned up by then.
         def after_example(example)
@@ -118,12 +124,21 @@ module Cybertrain
           InProcess::Isolation.reset if InProcess.booted?
         end
 
+        # Every row the application wrote, and on a shared database all.
+        def delete_rows
+          if Cybertrain::Rails.config.database?
+            TestHelper.clean_database!
+            forget_loaded_fixtures
+          end
+          InProcess.after_test
+        end
+
         private
 
         def in_process? = InProcess.enabled? && InProcess.loaded?
 
         def install_in_process(config)
-          %w[routes compatibility mail_and_jobs controller_example_group].each do |file|
+          %w[routes compatibility mail_and_jobs controller_example_group context_rows].each do |file|
             require "cybertrain/rails/rspec/#{file}"
           end
           Compatibility.install
@@ -133,6 +148,7 @@ module Cybertrain
           ControllerExampleGroup.install
           InProcess.boot_on_demand!
           InProcess::Isolation.commits = true
+          ContextRows.install(config)
           config.before(:suite) { Compatibility.install_for_gems }
           config.define_derived_metadata do |metadata|
             metadata[:cybertrain] = true if !metadata.key?(:cybertrain) && RSpec.moved?(metadata[:described_class])
@@ -141,27 +157,30 @@ module Cybertrain
           # example (TestHelper.cleanup = :transaction).
           config.prepend_before(:each, cybertrain: true) { InProcess.before_test }
           config.around do |example|
+            ContextRows.example_started
             example.run
           ensure
             travel_back if is_a?(::ActiveSupport::Testing::TimeHelpers)
-            RSpec.after_example(example)
+            begin
+              RSpec.after_example(example)
+            ensure
+              ContextRows.example_finished
+            end
           end
         end
 
         def clean_up_untagged(example)
           return if TestHelper.cleanup.nil?
 
-          if InProcess::Isolation.wrote? && !@warned
+          # A tagged one is here when a hook of its own wrote after the clean-up.
+          if ContextRows.example_wrote? && !example.metadata[:cybertrain] && !@warned
             @warned = true
             warn "[cybertrain] #{example.location} wrote through the cybertrain application without the tag " \
                  "`cybertrain: true`: its rows are outside rspec-rails' transaction, and were deleted after it with " \
                  "every other row. Tag such specs (only the first is named)"
           end
-          if Cybertrain::Rails.config.database?
-            TestHelper.clean_database!
-            forget_loaded_fixtures
-          end
-          InProcess.after_test
+          ContextRows.lost(rails: Cybertrain::Rails.config.database?)
+          delete_rows
         end
 
         # A transactional group loads its fixtures once: the next example

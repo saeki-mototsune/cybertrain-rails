@@ -35,6 +35,7 @@ module Cybertrain
             add(Cybertrain::Model.singleton_class, ModelMethods)
             add(Cybertrain::RelationDelegation, DelegatedMethods)
             Cybertrain::Errors.prepend(ErrorTypes)
+            Cybertrain::Model.prepend(ErrorsOfRecord)
             Cybertrain::Validator.prepend(ValidatorTypes)
             ::RSpec::Matchers::BuiltIn::RaiseError.prepend(RaiseError)
           end
@@ -61,11 +62,26 @@ module Cybertrain
             return if @gems
 
             @gems = true
-            ::FactoryBot::Strategy::Stub.prepend(StubbedId) if defined?(::FactoryBot::Strategy::Stub)
-            return unless defined?(::Shoulda::Matchers::ActiveRecord::AssociationMatchers::RequiredMatcher)
+            if defined?(::FactoryBot::Strategy::Stub)
+              replace(::FactoryBot::Strategy::Stub, :stub_database_interaction_on_result, StubbedId)
+            end
+            return unless defined?(::Shoulda::Matchers::ActiveRecord)
 
-            ::Shoulda::Matchers::ActiveRecord::AssociationMatchers::RequiredMatcher.prepend(RequiredParent)
-            ::Shoulda::Matchers::ActiveRecord::AssociationMatchers::OptionalMatcher.prepend(OptionalParent)
+            matchers = ::Shoulda::Matchers::ActiveRecord::AssociationMatchers
+            replace(matchers::RequiredMatcher, :submatcher_passes?, RequiredParent)
+            replace(matchers::OptionalMatcher, :submatcher_passes?, OptionalParent)
+          end
+
+          # Prepends methods to a gem's class, whose private method name is
+          # one of them. Were it gone, the gem's own answer would stand, and
+          # belong_to(:article).optional pass on any parent.
+          def replace(owner, name, methods)
+            unless owner.method_defined?(name) || owner.private_method_defined?(name)
+              raise InProcess::Error, "#{owner} has no #{name}: cybertrain-rails does not know this version of the gem, and " \
+                                      "its answers about cybertrain models would be wrong. Use the version before it, " \
+                                      "or a newer cybertrain-rails"
+            end
+            owner.prepend(methods)
           end
 
           # Gives target methods' instance methods, each of which looks at
@@ -97,15 +113,25 @@ module Cybertrain
         module ErrorTypes
           attr_accessor :adding_type
 
-          # errors.add(:title, :blank) too, from a spec.
-          def add(attr, message = :invalid, **options)
-            if message.is_a?(Symbol) && !InProcess.moved_code?(caller_locations(1, 1).first)
-              text = options.fetch(:message) { type_text(attr, message, options) }
-              types_of(attr) << { error: message }.merge(options.except(:message))
-              return super(attr, text)
+          attr_accessor :record
+
+          # errors.add(:title, :blank) too, from a spec. The application's
+          # code has the framework's own method, which takes a text.
+          def add(attr, *rest, **options)
+            type = rest.first
+            if InProcess.moved_code?(caller_locations(1, 1).first)
+              if type.is_a?(Symbol)
+                raise InProcess::Error, "errors.add(#{attr.inspect}, #{type.inspect}) in the cybertrain application: the " \
+                                        "framework's errors.add takes the message's text, a String, not a type"
+              end
+              return super.tap { types_of(attr) << (adding_type || { error: type }) }
             end
-            types_of(attr) << (adding_type || { error: message })
-            super
+
+            type = :invalid if type.nil?
+            type = type.call(record, options) if type.respond_to?(:call)
+            super(attr, type.is_a?(Symbol) ? message_text(attr, type, options) : type)
+            types_of(attr) << { error: type }.merge(options.except(:message))
+            nil
           end
 
           def clear
@@ -121,12 +147,31 @@ module Cybertrain
           # In the order of the attribute's messages.
           def types_of(attr) = (@types ||= {})[attr.to_sym] ||= []
 
-          # "" when the application's locales have no such message.
+          # The message of a type, or what message: has in its place: a
+          # text, another type, or a Proc given the record and the options.
+          def message_text(attr, type, options)
+            message = options[:message]
+            options = options.except(:message)
+            if message.respond_to?(:call)
+              names = { attribute: CybertrainI18n.human_attribute_name(model_key, attr.to_s), model: CybertrainI18n.human_model_name(model_key) }
+              message = message.call(record, names.merge(options))
+            end
+            return CybertrainI18n.interpolate_vars(message, CybertrainI18n.interpolation_vars(options)) if message.is_a?(String)
+
+            CybertrainI18n.error_message(model_key, attr, message || type, options)
+          end
+
+          # nil when the application's locales have no such message.
           def type_text(attr, type, options)
             CybertrainI18n.error_message(model_key, attr, type, options)
-          rescue StandardError
-            ""
+          rescue CybertrainI18n::MissingTranslationData
+            nil
           end
+        end
+
+        # Which record the errors are of, for a message that is a Proc.
+        module ErrorsOfRecord
+          def errors = super.tap { |errors| errors.record = self }
         end
 
         # Which rule adds a message, with the options Rails' own gives it.
@@ -208,7 +253,7 @@ module Cybertrain
           end
 
           def generate_message(attr, type = :invalid, options = {})
-            CybertrainI18n.error_message(model_key, attr.to_sym, type, options.except(:value, :model, :attribute))
+            message_text(attr.to_sym, type, options.except(:value, :model, :attribute))
           end
 
           def include?(attr) = self[attr.to_sym].any?

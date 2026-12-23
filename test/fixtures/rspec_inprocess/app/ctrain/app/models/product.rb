@@ -12,6 +12,11 @@ class Product
   # Not in the compiled program: Cybertrain::Errors has no added?.
   def nameless? = errors.added?(:name, :blank)
 
+  # Left as Rails has them: the framework's errors.add takes the text.
+  def refuse_name = errors.add(:name)
+  def refuse_name_by_type = errors.add(:name, :blank)
+  def refuse_name_in_words = errors.add(:name, "is odd")
+
   def self.ordered? = reflect_on_association(:label).nil?
 
   # A comparison the compiled program answers false.

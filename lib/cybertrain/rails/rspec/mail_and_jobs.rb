@@ -3,8 +3,11 @@ module Cybertrain
     module RSpec
       # Mail and jobs of the cybertrain application under the names Rails'
       # specs use: ActionMailer::Base.deliveries, have_enqueued_job,
-      # have_enqueued_mail, perform_enqueued_jobs. The job classes and
-      # mailers of Rails go to rspec-rails' and Active Job's as before.
+      # have_enqueued_mail, perform_enqueued_jobs, and the assertions of
+      # ActiveJob::TestHelper and ActionMailer::TestHelper (JobAssertions).
+      # What names a job class or mailer of Rails goes to rspec-rails' and
+      # Active Job's as before; what names none looks at both queues, or
+      # `not_to have_enqueued_job` would pass over the application's jobs.
       module MailAndJobs
         MAIL_KIND = "cybertrain mail".freeze
 
@@ -21,6 +24,8 @@ module Cybertrain
 
             @installed = true
             @delivered = []
+            @performed = []
+            JobAssertions.install
             return unless Cybertrain.const_defined?(:Mailer)
 
             Cybertrain::Mailer.singleton_class.prepend(Deliveries)
@@ -39,13 +44,17 @@ module Cybertrain
             ::ActionMailer::Base.deliveries << mail
           end
 
-          # After each example: what deliver added.
+          # After each example: what deliver added, and what ran.
           def clear
+            @performed.clear
             return if @delivered.blank?
 
             ::ActionMailer::Base.deliveries.reject! { |mail| @delivered.any? { |own| own.equal?(mail) } }
             @delivered.clear
           end
+
+          # Whether Active Job is there, with rspec-rails' matchers for it.
+          def rails_jobs? = defined?(::ActiveJob::Base) ? true : false
 
           # A job class of the application.
           def job?(klass) = klass.is_a?(Class) && Cybertrain.const_defined?(:Job) && klass < Cybertrain::Job::Base
@@ -54,12 +63,43 @@ module Cybertrain
           def mailer?(mailer) = Cybertrain.const_defined?(:Mailer) && RSpec.moved?(mailer)
 
           # The jobs waiting to run: [id, kind, payload, run_at], oldest first.
-          def queued
-            return [] unless Cybertrain::Test::Jobs.table?
+          def queued = jobs("state = 'queued'")
 
-            sql = "SELECT id, kind, payload, run_at FROM cybertrain_jobs WHERE state = 'queued' ORDER BY id"
-            Cybertrain::DB.with { |connection| connection.execute(sql) }.map do |row|
-              { id: row["id"].to_i, kind: row["kind"].to_s, args: JSON.parse(row["payload"].to_s), at: row["run_at"].to_i }
+          # Those perform_enqueued_jobs ran in this example.
+          attr_reader :performed
+
+          # The id of the newest job, 0 when there is none.
+          def last_id = queue? ? Cybertrain::Test::Jobs.max_id : 0
+
+          # Of the jobs, those Active Job's only:, except: and queue: ask for.
+          # A mail is the job ActionMailer::MailDeliveryJob.
+          def chosen(jobs, only: nil, except: nil, queue: nil)
+            return jobs if jobs.empty?
+
+            if [only, except].any? { |filter| filter.is_a?(Proc) && !filter.is_a?(JobAssertions::Mails) }
+              RSpec.not_supported("only: or except: with a Proc", "it takes Active Job's jobs; name the classes")
+            end
+            jobs = jobs.select { |job| kinds(only).include?(job[:kind]) } if only
+            jobs = jobs.reject { |job| kinds(except).include?(job[:kind]) } if except
+            RSpec.not_supported("queue:", "cybertrain's jobs have no queues") if queue && jobs.any?
+            jobs
+          end
+
+          # Runs the jobs newer than the id floor, and those they enqueue.
+          def perform(floor, only: nil, except: nil, queue: nil, at: nil)
+            waiting = -> { chosen(queued.select { |job| job[:id] > floor }, only: only, except: except, queue: queue) }
+            return if waiting.call.empty?
+
+            RSpec.not_supported("perform_enqueued_jobs with at:", "all that wait are run") if at
+            ran = finished
+            begin
+              if only || except
+                nil while waiting.call.map { |job| job[:kind] }.uniq.sum { |kind| run_after(floor, kind) }.positive?
+              else
+                run_after(floor, "")
+              end
+            ensure
+              @performed.concat(finished.reject { |job| ran.include?(job) })
             end
           end
 
@@ -78,6 +118,33 @@ module Cybertrain
           end
 
           private
+
+          # Nothing is queued before the application is booted, and looking
+          # would boot it.
+          def queue? = InProcess.booted? && Cybertrain.const_defined?(:Job) && Cybertrain::Test::Jobs.table?
+
+          def finished = jobs("state <> 'queued'")
+
+          def jobs(condition)
+            return [] unless queue?
+
+            sql = "SELECT id, kind, payload, run_at FROM cybertrain_jobs WHERE #{condition} ORDER BY id"
+            Cybertrain::DB.with { |connection| connection.execute(sql) }.map do |row|
+              { id: row["id"].to_i, kind: row["kind"].to_s, args: JSON.parse(row["payload"].to_s), at: row["run_at"].to_i }
+            end
+          end
+
+          def run_after(floor, kind) = Cybertrain::Test::Jobs.perform_after(floor, kind, "perform_enqueued_jobs")
+
+          def kinds(filter)
+            return [MAIL_KIND] if filter.is_a?(JobAssertions::Mails)
+
+            Array(filter).filter_map do |klass|
+              next klass.job_kind if job?(klass)
+
+              MAIL_KIND if defined?(::ActionMailer::MailDeliveryJob) && klass.is_a?(Class) && klass <= ::ActionMailer::MailDeliveryJob
+            end
+          end
 
           def fill_body(mail, text, html)
             if html.empty? && mail.attachments.empty?
@@ -156,8 +223,14 @@ module Cybertrain
           def on_queue(_name) = RSpec.not_supported("on_queue", "cybertrain's jobs have no queues")
           def at_priority(_priority) = RSpec.not_supported("at_priority", "cybertrain's jobs have no priorities")
 
-          def matches?(actual) = run(actual) && counted?(@count || 1, @count ? @comparison : :at_least)
-          def does_not_match?(actual) = run(actual) && !counted?(@count || 1, @count ? @comparison : :at_least)
+          # Exactly one unless told; negated, none at all, whatever count
+          # was asked for. As rspec-rails'.
+          def matches?(actual) = run(actual) && counted?(@count || 1, @comparison)
+
+          def does_not_match?(actual)
+            @count = nil
+            run(actual) && !counted?(1, :at_least)
+          end
 
           def supports_block_expectations? = @block_form
           def supports_value_expectations? = !@block_form
@@ -175,12 +248,14 @@ module Cybertrain
           end
 
           def run(actual)
-            before = @block_form ? MailAndJobs.queued.map { |job| job[:id] } : []
+            before = @block_form ? waiting.map { |job| job[:id] } : []
             actual.call if @block_form
-            @queued = MailAndJobs.queued.reject { |job| before.include?(job[:id]) }
+            @queued = waiting.reject { |job| before.include?(job[:id]) }
             @matching = @queued.select { |job| @checks.all? { |_, check| check.call(job) } }
             true
           end
+
+          def waiting = MailAndJobs.queued
 
           def counted?(count, comparison)
             case comparison
@@ -209,55 +284,136 @@ module Cybertrain
           def found
             return "none" if @queued.empty?
 
-            @queued.map { |job| "#{job[:kind]} with #{job[:args].except("html", "body").inspect}" }.join(", ")
+            @queued.map { |job| "#{job[:kind]} with #{shown(job[:args])}" }.join(", ")
           end
+
+          def shown(args) = (args.is_a?(Hash) ? args.except("html", "body") : args).inspect
+        end
+
+        # The queue holds the finished mail, not the mailer's arguments.
+        module MailWithoutArguments
+          def with(*, **)
+            RSpec.not_supported("have_enqueued_mail(...).with", "the queued mail does not keep the mailer's arguments; " \
+                                                                "use perform_enqueued_jobs and ActionMailer::Base.deliveries")
+          end
+        end
+
+        class EnqueuedMail < HaveEnqueued
+          include MailWithoutArguments
+        end
+
+        # Without a class: the application's jobs and Active Job's. The
+        # latter are for rspec-rails' matcher to choose, which is given all
+        # that is chained.
+        class EitherQueue < HaveEnqueued
+          def initialize(what, rails)
+            super(what, block_form: true)
+            @rails = rails
+            @rails_only = []
+            @given = nil
+          end
+
+          def only(text, &check)
+            super(text) { |job| job[:rails] || check.call(job) }
+          end
+
+          def with(*args, **options, &block)
+            @given = block
+            @rails.with(*args, *(options unless options.empty?))
+            super
+          end
+
+          def at(time)
+            @rails.at(time)
+            super
+          end
+
+          def on_queue(name) = rails_only(:on_queue, name)
+          def at_priority(priority) = rails_only(:at_priority, priority)
+
+          private
+
+          def rails_only(chained, value)
+            @rails.public_send(chained, value)
+            @rails_only << chained
+            @checks << ["#{chained} #{value}", ->(_) { true }]
+            self
+          end
+
+          def run(actual)
+            super
+            ours = @queued.reject { |job| job[:rails] }
+            HaveEnqueued.instance_method(@rails_only.first).bind_call(self, nil) if @rails_only.any? && ours.any?
+            @matching.select! { |job| !job[:rails] || @rails.send(:matches_constraints?, job[:rails]) }
+            @matching.each { |job| @given.call(*job[:args]) if job[:rails] } if @given
+            true
+          end
+
+          def waiting
+            adapter = ::ActiveJob::Base.queue_adapter
+            unless adapter.respond_to?(:enqueued_jobs)
+              raise NotSupported, "#{@what} without a class looks at Active Job's queue too, which only its test adapter " \
+                                  "keeps: set config.active_job.queue_adapter = :test"
+            end
+
+            super + adapter.enqueued_jobs.map do |payload|
+              { id: payload["job_id"], kind: payload[:job].name, args: @rails.send(:deserialize_arguments, payload), rails: payload }
+            end
+          end
+        end
+
+        class EitherMail < EitherQueue
+          include MailWithoutArguments
         end
 
         # In every group, before rspec-rails' own.
         module Matchers
-          def have_enqueued_job(job = nil) = MailAndJobs.job?(job) ? enqueued_job(job, true) : super
-          def enqueue_job(job = nil) = MailAndJobs.job?(job) ? enqueued_job(job, true) : super
+          def have_enqueued_job(job = nil)
+            return enqueued_job(job, true) if MailAndJobs.job?(job)
+
+            job.nil? && MailAndJobs.rails_jobs? ? EitherQueue.new("a job", super) : super
+          end
+          alias enqueue_job have_enqueued_job
 
           # Which queue is known when the matcher gets the class:
           # expect(SomeJob).to have_been_enqueued.
           def have_been_enqueued
-            HaveBeenEnqueued.new { |job| MailAndJobs.job?(job) ? enqueued_job(job, false) : super() }
+            OfTheJob.new { |job| MailAndJobs.job?(job) ? enqueued_job(job, false) : super() }
           end
 
           def have_enqueued_mail(mailer = nil, action = nil)
-            MailAndJobs.mailer?(mailer) ? enqueued_mail(mailer, action) : super
+            return enqueued_mail(mailer, action) if MailAndJobs.mailer?(mailer)
+            return super unless mailer.nil? && MailAndJobs.rails_jobs?
+
+            EitherMail.new("a mail", super).only(nil) { |job| job[:kind] == MAIL_KIND }
           end
           alias have_enqueued_email have_enqueued_mail
           alias enqueue_mail have_enqueued_mail
           alias enqueue_email have_enqueued_mail
 
-          def have_performed_job(job = nil) = MailAndJobs.job?(job) ? no_performed_jobs : super
-          def perform_job(job = nil) = MailAndJobs.job?(job) ? no_performed_jobs : super
+          def have_performed_job(job = nil)
+            return no_performed_jobs if MailAndJobs.job?(job)
 
-          # Runs the application's jobs as well as Active Job's: with a
-          # block, those it enqueues; without one, all that wait. A job that
-          # raises fails the example.
-          def perform_enqueued_jobs(only: nil, **options, &block)
-            ours = Array(only).select { |job| MailAndJobs.job?(job) }
-            theirs = Array(only) - ours
-            floor = block && queue? ? Cybertrain::Test::Jobs.max_id : 0
-            result = perform_rails_jobs(theirs.empty? && only ? ours : only, options, &block)
-            return result if !queue? || (only && ours.empty?)
+            job.nil? ? OfTheRailsJobs.new { super } : super
+          end
+          alias perform_job have_performed_job
 
-            kinds = only ? ours.map(&:job_kind) : [""]
-            kinds.each { |kind| Cybertrain::Test::Jobs.perform_after(floor, kind, "perform_enqueued_jobs") }
+          def have_been_performed
+            OfTheJob.new { |job| MailAndJobs.job?(job) ? no_performed_jobs : super() }
+          end
+
+          # In a group without ActiveJob::TestHelper, whose own runs the
+          # application's jobs too (JobAssertions).
+          def perform_enqueued_jobs(only: nil, except: nil, queue: nil, at: nil, &block)
+            return super if defined?(::ActiveJob::TestHelper) && is_a?(::ActiveJob::TestHelper)
+
+            floor = block ? MailAndJobs.last_id : 0
+            result = block&.call
+            MailAndJobs.perform(floor, only: only, except: except, queue: queue, at: at)
             result
           end
 
           private
-
-          def queue? = Cybertrain.const_defined?(:Job)
-
-          def perform_rails_jobs(only, options, &block)
-            return block&.call unless defined?(::ActiveJob::TestHelper) && is_a?(::ActiveJob::TestHelper)
-
-            ::ActiveJob::TestHelper.instance_method(:perform_enqueued_jobs).bind_call(self, only: only, **options, &block)
-          end
 
           def enqueued_job(job, block_form)
             HaveEnqueued.new(job.name, block_form: block_form).only(nil) { |queued| queued[:kind] == job.job_kind }
@@ -281,9 +437,9 @@ module Cybertrain
           end
         end
 
-        # expect(job).to have_been_enqueued: what is chained goes to the
-        # matcher the block answers for the job.
-        class HaveBeenEnqueued
+        # A matcher that is made once it is known what it is for (the job of
+        # expect(job).to have_been_enqueued), with what was chained.
+        class OfTheJob
           include ::RSpec::Matchers::Composable
 
           def initialize(&matcher)
@@ -298,28 +454,46 @@ module Cybertrain
             end
           end
 
-          def matches?(job) = matcher(job).matches?(job)
-          def does_not_match?(job) = matcher(job).does_not_match?(job)
+          def matches?(actual) = matcher(actual).matches?(actual)
+
+          def does_not_match?(actual)
+            made = matcher(actual)
+            made.respond_to?(:does_not_match?) ? made.does_not_match?(actual) : !made.matches?(actual)
+          end
+
           def failure_message = @matcher.failure_message
           def failure_message_when_negated = @matcher.failure_message_when_negated
 
           private
 
-          def matcher(job)
-            @matcher = @chain.reduce(@for_job.call(job)) do |made, (name, args, options, block)|
+          def matcher(actual)
+            @matcher = @chain.reduce(@for_job.call(actual)) do |made, (name, args, options, block)|
               made.public_send(name, *args, **options, &block)
             end
           end
         end
 
-        # The queue holds the finished mail, not the mailer's arguments.
-        class EnqueuedMail < HaveEnqueued
-          def with(*, **)
-            RSpec.not_supported("have_enqueued_mail(...).with", "the queued mail does not keep the mailer's arguments; " \
-                                                                "use perform_enqueued_jobs and ActionMailer::Base.deliveries")
+        # have_performed_job without a class, which knows Active Job's alone:
+        # an error when one of the application's ran in the block.
+        class OfTheRailsJobs < OfTheJob
+          def matches?(actual) = rails_alone { super }
+          def does_not_match?(actual) = rails_alone { super }
+          def supports_block_expectations? = true
+
+          private
+
+          def rails_alone
+            before = MailAndJobs.performed.size
+            answer = yield
+            return answer if MailAndJobs.performed.size == before
+
+            RSpec.not_supported("have_performed_job without a class, when a job of the application's ran",
+                                "name the class of Rails' job, or check what the job did")
           end
         end
       end
     end
   end
 end
+
+require "cybertrain/rails/rspec/job_assertions"

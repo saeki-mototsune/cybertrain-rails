@@ -115,7 +115,35 @@ RSpec.describe NoticesController, type: :controller do
   it "names what has no route" do
     expect { get :nothing }.to raise_error(ActionController::UrlGenerationError, /leads GET to NoticesController#nothing/)
     expect { get :show }.to raise_error(ActionController::UrlGenerationError, %r{it has GET /notices/:id})
-    expect { get :taken }.to raise_error(Cybertrain::Rails::Error, /reached ExchangeController, not NoticesController#taken/)
+    expect { get :taken }.to raise_error(Cybertrain::Rails::Error, /reached ExchangeController#echo, not NoticesController#taken/)
+  end
+
+  it "refuses an action that is not the one it asked for" do
+    expect { get :show, params: { id: "fresh" } }
+      .to raise_error(Cybertrain::Rails::Error, /reached NoticesController#fresh, not NoticesController#show/)
+    get :fresh
+    expect(response).to have_http_status(:ok)
+  end
+
+  it "refuses a path without its parameter" do
+    [nil, ""].each do |id|
+      expect { get :show, params: { id: id } }.to raise_error(ActionController::UrlGenerationError, %r{it has GET /notices/:id})
+    end
+    get :index, params: { title: nil }
+    expect(response).to have_http_status(:ok)
+  end
+
+  it "refuses a 404 the action did not give" do
+    get :absent
+    expect(response).to have_http_status(:not_found)
+    allow(Cybertrain::Rails::InProcess).to receive(:call).and_return([404, {}, ["Not Found"]])
+    expect { get :absent }.to raise_error(Cybertrain::Rails::Error, /reached no action, not NoticesController#absent/)
+  end
+
+  it "does not count what a mail renders" do
+    get :mailed
+    expect(response).to render_template(nil)
+    expect(response).not_to render_template(:sold)
   end
 
   it "moves the clock of the controller" do

@@ -417,6 +417,19 @@ class InProcessTest < Minitest::Test
     assert_equal false, seen["env"]
   end
 
+  # Only the framework's top-level test methods are removed.
+  def test_a_top_level_method_of_the_applications_stays
+    fresh_app do |app|
+      file = File.join(app, "cybertrain/test/helpers.rb")
+      FileUtils.mkdir_p(File.dirname(file))
+      File.write(file, "def of_the_application = 1\n")
+      seen, printed = boot(<<~RUBY, app: app, "RUBYOPT" => "-r#{file}")
+        out["there"] = %i[of_the_application assert_equal].map { |name| Object.private_method_defined?(name) }
+      RUBY
+      assert_equal [true, false], seen["there"], printed
+    end
+  end
+
   # Processes that run at the same time each have a database of their own.
   def test_a_parallel_process_has_its_own_database
     seen, = boot(<<~RUBY, "TEST_ENV_NUMBER" => "2")

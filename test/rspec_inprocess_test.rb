@@ -65,7 +65,7 @@ class RSpecInProcessTest < Minitest::Test
   end
 
   def test_compatibility_is_for_specs_alone
-    assert_specs(18, "models/compatibility_spec.rb")
+    assert_specs(22, "models/compatibility_spec.rb")
   end
 
   def test_shoulda_matchers_pass_and_refuse
@@ -84,9 +84,9 @@ class RSpecInProcessTest < Minitest::Test
   end
 
   def test_controller_specs
-    assert_specs(17, "controllers/notices_controller_spec.rb", "controllers/rails_controller_spec.rb")
+    assert_specs(21, "controllers/notices_controller_spec.rb", "controllers/rails_controller_spec.rb")
     # With rails-controller-testing, whose assigns is for Action Controller's.
-    assert_specs(17, "controllers/notices_controller_spec.rb", "controllers/rails_controller_spec.rb",
+    assert_specs(21, "controllers/notices_controller_spec.rb", "controllers/rails_controller_spec.rb",
                  env: { "CONTROLLER_TESTING" => "1" })
   end
 
@@ -99,7 +99,7 @@ class RSpecInProcessTest < Minitest::Test
   end
 
   def test_jobs_and_mail
-    assert_specs(17, "mail_and_jobs")
+    assert_specs(33, "mail_and_jobs")
   end
 
   def test_an_example_leaves_nothing_to_the_next
@@ -128,6 +128,22 @@ class RSpecInProcessTest < Minitest::Test
       out = assert_specs(34, "untagged", env: env)
       assert_equal 1, out.scan("wrote through").size, out
       assert_equal 0, count(env["DB_PATH"], "articles")
+    end
+  end
+
+  def test_rows_of_a_before_all_hook_are_deleted_and_the_first_group_is_named
+    named = /\[cybertrain\] (.+) \(\S+:\d+\) created rows of (\w+) in before\(:all\)/
+    out = assert_specs(5, "context_rows/lost_spec.rb")
+    assert_equal [["Product with rows of before(:all)", "products"]], out.scan(named), out
+    assert_match(/before\(:each\).*TestHelper\.keep_tables/, out)
+    out = assert_specs(8, "context_rows/kept_spec.rb")
+    refute_match(/created rows|without the tag/, out)
+    shared do |env|
+      out = assert_specs(3, "context_rows/rails_rows_spec.rb", env: env)
+      assert_equal [["Rails' rows of before(:all)", "notes"]], out.scan(named), out
+    end
+    shared do |env|
+      assert_specs(13, "context_rows/lost_spec.rb", "context_rows/kept_spec.rb", env: env)
     end
   end
 

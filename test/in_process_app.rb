@@ -18,6 +18,9 @@ module CybertrainRailsTest
     SPECS = File.expand_path("fixtures/rspec_inprocess", __dir__)
     SPEC_ROUTES = <<~RUBY.freeze
       get "/notices/closed", to: "notices#closed_page"
+      get "/notices/fresh", to: "notices#fresh"
+      get "/notices/mailed", to: "notices#mailed"
+      get "/notices/absent", to: "notices#absent"
       get "/notices/taken", to: "exchange#echo"
       get "/notices/taken", to: "notices#taken"
       resources :notices, only: [:index, :show, :create, :update, :destroy]

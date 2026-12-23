@@ -159,12 +159,27 @@ module Cybertrain
           Isolation.after_test unless @app.nil?
         end
 
+        # Deletes every row of the application's own database, but for
+        # TestHelper.keep_tables, and the framework's rows (jobs, cache). For
+        # specs that clean up themselves (TestHelper.cleanup = nil):
+        # DatabaseCleaner cleans Active Record's database only. Of one shared
+        # with Rails it leaves the application's tables to that.
+        def clean_database!
+          Isolation.clean_database! unless @app.nil?
+        end
+
         # Whether a frame of the stack (Thread::Backtrace::Location) is in the
         # application's code or the framework's: what the compiled program
         # will run too, unlike a spec's.
         def moved_code?(frame)
           file = (frame&.absolute_path || frame&.path).to_s
-          loader.application_file?(file) || framework_code.any? { |dir| file.start_with?(dir) }
+          loader.application_file?(file) || framework_file?(file)
+        end
+
+        # Whether a file is the framework's, or one of its packages'.
+        def framework_file?(file)
+          file = file.to_s
+          framework_code.any? { |dir| file.start_with?(dir) }
         end
 
         # Runs the block with the application booted, but for what booting

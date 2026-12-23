@@ -16,10 +16,10 @@ module Cybertrain
         KEY = :cybertrain_rails_controller_client
 
         # Prepended to Cybertrain::Controller: tells the client of the thread
-        # which controller answers its request.
+        # which controller and action answer its request.
         module Watched
-          def process(...)
-            ControllerClient.current&.answered_by(self)
+          def process(action, ...)
+            ControllerClient.current&.answered_by(self, action)
             super
           end
         end
@@ -32,11 +32,27 @@ module Cybertrain
         end
 
         # Prepended to Cybertrain::Template::Engine: which templates a
-        # request rendered.
+        # request rendered, but for a mail's.
         module Templates
           def template(name)
-            ControllerClient.current&.rendered&.push(name.to_s)
+            client = ControllerClient.current
+            client.rendered.push(name.to_s) if client && !client.mailing
             super
+          end
+        end
+
+        # Prepended to Cybertrain::Views' singleton class.
+        module MailTemplates
+          def render_mailer_view(...)
+            client = ControllerClient.current
+            return super if client.nil?
+
+            begin
+              client.mailing = true
+              super
+            ensure
+              client.mailing = false
+            end
           end
         end
 
@@ -50,6 +66,7 @@ module Cybertrain
             Cybertrain::Controller.prepend(Watched)
             Cybertrain::Controller.singleton_class.prepend(Prepared)
             Cybertrain::Template::Engine.prepend(Templates)
+            Cybertrain::Views.singleton_class.prepend(MailTemplates)
           end
 
           # The framework's jar, which also says what it holds.
@@ -59,6 +76,7 @@ module Cybertrain
         end
 
         attr_reader :request, :response, :rendered
+        attr_accessor :mailing
 
         def initialize(controller_class)
           self.class.install
@@ -107,8 +125,11 @@ module Cybertrain
         end
 
         # From Watched and Prepared.
-        def answered_by(controller)
-          @answered ||= controller
+        def answered_by(controller, action)
+          return if @answered
+
+          @answered = controller
+          @answered_action = action.to_s
         end
 
         def prepared(klass, ctx)
@@ -193,7 +214,7 @@ module Cybertrain
             Thread.current[KEY] = nil
             keep_controller
           end
-          check_controller!(action)
+          check_action!(action, status)
           keep_cookies(sent.fetch("set-cookie", []))
           @response = test_response(status, sent, body)
         end
@@ -219,12 +240,20 @@ module Cybertrain
           @session = @context.session
         end
 
-        def check_controller!(action)
-          return if @answered.nil? || @answered.instance_of?(@controller_class)
+        # Or the spec would test an action it does not name, or, with a 404
+        # of the router's, none.
+        def check_action!(action, status)
+          return if @answered.nil? && status != 404
+          return if @answered.instance_of?(@controller_class) && @answered_action == action.to_s
 
-          raise InProcess::Error, "#{@request.request_method} #{@request.fullpath} reached #{@answered.class}, not " \
-                                  "#{@controller_class}##{action}: another route of the cybertrain application has " \
-                                  "that path before it"
+          reached, why = if @answered.nil?
+                           ["no action", "the cybertrain application's router or its middleware answered 404"]
+                         else
+                           ["#{@answered.class}##{@answered_action}",
+                            "another route of the cybertrain application has that path before it"]
+                         end
+          raise InProcess::Error, "#{@request.request_method} #{@request.fullpath} reached #{reached}, not " \
+                                  "#{@controller_class}##{action}: #{why}"
         end
 
         def test_response(status, sent, body)
