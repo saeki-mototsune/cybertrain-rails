@@ -84,9 +84,13 @@ in `bin/rails routes`, works inside `scope` and `constraints`, and has a path
 helper (`articles_path`, `feed_path(3)`).
 
 A format after the path goes with it: `cybertrain "/articles"` and `all
-"/reports"` also take `/articles.json` and `/reports.csv` (not
-`cybertrain "/api/v2", strip_prefix: true`, where nothing would be left of
-the path), and `/articlesx` stays Rails'.
+"/reports"` also take `/articles.json` and `/reports.csv`, and `/articlesx`
+stays Rails'. A Rails route for `/articles.json` must be drawn before
+`cybertrain "/articles"` to keep it. Two kinds of path take no format: one
+that ends in a dynamic segment or a glob (`cybertrain "/:username"` would take
+`/robots.txt`; draw `"/users/:id.:format"` in a block where you want it), and
+`cybertrain "/api/v2", strip_prefix: true`, where nothing would be left of the
+path.
 
 The path is forwarded as Rails received it: `/articles/1` reaches the
 cybertrain application as `/articles/1`, so its `config/routes.rb` uses the
@@ -683,6 +687,12 @@ like, and what you add (a concern or a class both sides still need):
 config.cybertrain.spec_keep_rails = %w[Authentication Current]
 ```
 
+A controller of which only some actions moved is one of those: with
+`cybertrain do get "/articles" end` and Rails' own route to
+`articles#show`, both sides need their `ArticlesController`. Name it (for
+`Admin::ArticlesController`, name `Admin`). Until then a request to the Rails
+route is an error that says so.
+
 An initializer that loads a leftover file is an error that names the file.
 
 **The database.** With `config.cybertrain.database` cybertrain connects to
@@ -690,7 +700,10 @@ Rails' test database as it is (each parallel worker's own). Without it,
 cybertrain's test database is made afresh, `storage/test.sqlite3` or, in
 parallel processes, `storage/test-N.sqlite3`; `after_test` empties it as it
 empties Rails'. On MySQL, `config.cybertrain.env`'s `DATABASE_URL` names it,
-and must name another one for each parallel process.
+and must name another one for each parallel process. Because it is emptied,
+Rails' test database is accepted only when it says that it is one:
+`environment` is `test` in its `ar_internal_metadata` table, as
+`bin/rails db:test:prepare` writes it.
 
 **Errors.** What a cybertrain action raises is raised into the test, as a
 Rails controller's exception is with `config.action_dispatch.show_exceptions`
@@ -699,9 +712,13 @@ Rails controller's exception is with `config.action_dispatch.show_exceptions`
 fault (a missing parameter) is its 400 in each case.
 
 An event stream or a WebSocket raises an error that says to run the spec
-with `CYBERTRAIN_SPEC=server`. `config.cybertrain.env`'s variables stay set
-in the test process, but for the database's, because the application may
-read them while it answers.
+with `CYBERTRAIN_SPEC=server`. With `show_exceptions` `:all` Rails renders
+this error, and any other of the mode's, as its 500 page; the message is then
+on stderr.
+
+`config.cybertrain.env`'s variables are set in the test process, over those
+it was started with, as they are for the server: the application may read
+them while it answers. Rails sees them too. A database's are not set.
 
 ### Comparing headers with the Rails controller
 

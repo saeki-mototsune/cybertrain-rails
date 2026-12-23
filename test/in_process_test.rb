@@ -234,8 +234,73 @@ class InProcessTest < Minitest::Test
   end
 
   def test_a_module_both_have_is_cybertrains_unless_kept
-    _seen, printed = boot("", "KEEP" => "none")
+    _seen, printed = boot("", "KEEP" => "")
     assert_match(%r{not loaded.*: app/controllers/concerns/authentication\.rb}, printed)
+  end
+
+  # `class Order; class Line` in a file of another name is where Order is
+  # defined; a module there is only a namespace.
+  def test_a_class_around_another_is_the_applications
+    fresh_app do |app|
+      File.write(File.join(app, "app/ctrain/app/models/zz_orders.rb"), "class Order\n  class Line\n  end\nend\n")
+      File.write(File.join(app, "app/models/order.rb"), "class Order < ApplicationRecord\nend\n")
+      seen, printed = boot('out["order"] = Order.superclass.to_s', app: app)
+      assert_nil seen["error"], printed
+      assert_equal "Object", seen["order"]
+      assert_match(%r{not loaded.*: app/models/order\.rb}, printed)
+    end
+  end
+
+  # ArticlesController's other actions are still Rails'.
+  def test_a_rails_route_to_a_controller_that_moved
+    script = <<~'RUBY'
+      begin
+        response = get("/old/articles")
+        out["answer"] = [response.status, response.body]
+      rescue Cybertrain::Rails::InProcess::Error => e
+        out["raised"] = e.message
+      end
+      out["moved"] = get("/articles").status
+    RUBY
+    seen, printed = boot(script)
+    assert_match(%r{GET /old/articles.*to ArticlesController.*app/controllers/articles_controller\.rb is not loaded}, seen["raised"])
+    assert_match(/name ArticlesController in config\.cybertrain\.spec_keep_rails/, seen["raised"])
+    assert_equal 200, seen["moved"]
+    assert_match(/^\[cybertrain\].*still uses one of these.*spec_keep_rails/, printed)
+
+    seen, printed = boot(script, "SHOW_EXCEPTIONS" => "all")
+    assert_equal 500, seen["answer"][0]
+    assert_match(/name ArticlesController in config\.cybertrain\.spec_keep_rails/, printed)
+
+    # The Rails side of a comparison goes the same way.
+    seen, = boot(<<~RUBY)
+      Cybertrain::Rails.config.routes_enabled = false
+      out["raised"] = (get("/old/articles").status rescue $!.message)
+    RUBY
+    assert_match(/spec_keep_rails/, seen["raised"])
+
+    seen, = boot(script, "KEEP" => "Authentication ArticlesController")
+    assert_equal [200, "rails articles"], seen["answer"]
+    assert_equal 200, seen["moved"]
+  end
+
+  # The place is in the message; only a clash of names is called one.
+  def test_a_load_that_fails_names_the_line
+    { "class Broken\n  LIMIT = Integer(nil)\nend\n" => "convert nil into Integer",
+      "class Broken\n  belongs = Oops\nend\n" => "uninitialized constant Broken::Oops" }.each do |source, message|
+      fresh_app do |app|
+        File.write(File.join(app, "app/ctrain/app/models/broken.rb"), source)
+        seen, = boot("", app: app)
+        assert_includes seen["error"], message
+        assert_match(%r{at app/ctrain/app/models/broken\.rb:2}, seen["error"])
+        refute_match(/spec_keep_rails/, seen["error"])
+      end
+    end
+    fresh_app do |app|
+      File.write(File.join(app, "app/ctrain/app/models/logger.rb"), "class Logger < Cybertrain::Model\nend\n")
+      seen, = boot("", app: app)
+      assert_match(/superclass mismatch for class Logger.*spec_keep_rails/m, seen["error"])
+    end
   end
 
   def test_a_leftover_loaded_before_is_an_error
@@ -272,12 +337,14 @@ class InProcessTest < Minitest::Test
       session.delete("/exchange/echo", params: { text: "gone" })
       out["delete"] = lines.call(session.response)
       # Rails read the body for a parameter first (forward_headers does), and may again.
-      raw = Rack::MockRequest.env_for("/exchange/echo", method: "POST", input: "text=raw", "CONTENT_TYPE" => "application/x-www-form-urlencoded")
+      # Without a type, a form's, as Net::HTTP sends it.
+      raw = Rack::MockRequest.env_for("/exchange/echo", method: "POST", input: "text=raw")
+      raw.delete("CONTENT_TYPE")
       raw["rack.input"].read
       status, _, body = Rails.application.call(raw)
       text = +""
       body.each { |chunk| text << chunk }
-      out["raw"] = [status, text[/^text=(.*)$/, 1]]
+      out["raw"] = [status, text[/^text=(.*)$/, 1], text[/^accept=(.*)$/, 1]]
 
       crumbs = get("/exchange/crumbs")
       out["cookies"] = Array(crumbs.headers["set-cookie"]).join("\n").scan(/^(\w+)=(\d)/)
@@ -315,7 +382,7 @@ class InProcessTest < Minitest::Test
     assert_equal ["POST", "記事", "23"], seen["post"].values_at("method", "text", "body")
     assert_equal ["記事", ""], [seen["multipart"]["text"], seen["multipart"]["query"]]
     assert_equal %w[DELETE gone], seen["delete"].values_at("method", "text")
-    assert_equal [200, "raw"], seen["raw"]
+    assert_equal [200, "raw", "*/*"], seen["raw"]
     assert_equal [%w[first 1], %w[second 2]], seen["cookies"]
     # The application's own header stays; Rails' defaults fill the rest;
     # no ETag, as when the body comes from the server.
@@ -336,6 +403,14 @@ class InProcessTest < Minitest::Test
     assert_equal true, seen["html"]
     assert_equal Time.utc(2030, 1, 1).to_i.to_s, seen["travelled"]
     assert_match(%r{\AProxied GET /exchange/echo\S* to cybertrain in process -> 200 OK in}, seen["log"])
+  end
+
+  # As in the server's environment.
+  def test_config_env_wins_over_the_process
+    seen, = boot(<<~'RUBY', "PROBE" => "from the shell")
+      out["probe"] = [get("/exchange/echo").body[/^probe=(.*)$/, 1], ENV["PROBE"]]
+    RUBY
+    assert_equal ["from config.env"] * 2, seen["probe"]
   end
 
   # As a Rails controller's: raised into the spec, unless the application
@@ -375,6 +450,10 @@ class InProcessTest < Minitest::Test
     RUBY
     assert_match(%r{/exchange/events.*event stream.*CYBERTRAIN_SPEC=server}, seen["events"])
     assert_match(%r{/exchange/echo.*WebSocket.*CYBERTRAIN_SPEC=server}, seen["websocket"])
+    # Rails renders this one: stderr says why.
+    seen, printed = boot('out["status"] = get("/exchange/events").status', "SHOW_EXCEPTIONS" => "all")
+    assert_equal 500, seen["status"]
+    assert_match(%r{^\[cybertrain\] .*/exchange/events.*CYBERTRAIN_SPEC=server}, printed)
   end
 
   def test_the_test_helper_starts_no_server_and_cleans_cybertrains_own_database
@@ -418,17 +497,18 @@ class InProcessTest < Minitest::Test
   def test_a_shared_database_is_rails_own
     fresh_app do |app|
       path = File.join(app, "storage/rails_test.sqlite3")
-      # The tables Rails' migrations would have made.
+      # A db/schema.rb, which notes the environment as db:test:prepare does.
       seen, printed = boot(<<~RUBY, "SHARE_DB" => "1", "DB_PATH" => path, app: app)
-        connection = ActiveRecord::Base.connection
-        connection.create_table(:articles) do |t|
-          t.string :title
-          t.text :body
-          t.string :cover_key, :cover_filename, :cover_content_type, :cover_checksum, null: false, default: ""
-          t.integer :cover_byte_size, null: false, default: 0
-          t.timestamps
+        ActiveRecord::Schema.define(version: 1) do
+          create_table(:articles) do |t|
+            t.string :title
+            t.text :body
+            t.string :cover_key, :cover_filename, :cover_content_type, :cover_checksum, null: false, default: ""
+            t.integer :cover_byte_size, null: false, default: 0
+            t.timestamps
+          end
+          create_table(:comments) { |t| t.string(:commenter); t.text(:body); t.integer(:article_id); t.timestamps }
         end
-        connection.create_table(:comments) { |t| t.string(:commenter); t.text(:body); t.integer(:article_id); t.timestamps }
         Legacy.create!(title: "From Rails", body: "a body long enough")
         out["seen"] = get("/articles.json").body
         out["database"] = Cybertrain.config.database_path
@@ -452,7 +532,7 @@ class InProcessTest < Minitest::Test
         db = ActiveRecord::Base.connection_db_config
         hash = db.configuration_hash.merge(database: ENV["DB_PATH"] + "-1")
         ActiveRecord::Base.establish_connection(ActiveRecord::DatabaseConfigurations::HashConfig.new("test", "primary", hash))
-        ActiveRecord::Base.connection.execute("CREATE TABLE things (id INTEGER)")
+        ActiveRecord::Schema.define(version: 1) { create_table(:things) }
         Cybertrain::Rails::InProcess.boot!
         out["database"] = Cybertrain.config.database_path
       RUBY
@@ -466,6 +546,31 @@ class InProcessTest < Minitest::Test
       seen, = boot("Cybertrain::Rails::InProcess.boot!",
                    "SHARE_DB" => "1", "DB_PATH" => File.join(app, "storage/none.sqlite3"), app: app)
       assert_match(/none\.sqlite3 does not exist/, seen["error"])
+    end
+  end
+
+  # After each test it is emptied, so it must say that it is a test one.
+  def test_a_shared_database_that_is_no_test_database_is_an_error
+    script = <<~RUBY
+      ActiveRecord::Base.connection.create_table(:things)
+      %s
+      ActiveRecord::Base.connection.execute("INSERT INTO things DEFAULT VALUES")
+      2.times { out["raised"] = (get("/articles").status rescue [$!.class.name, $!.message]) }
+      out["rows"] = ActiveRecord::Base.connection.select_value("SELECT COUNT(*) FROM things")
+    RUBY
+    noted = "ActiveRecord::Schema.define(version: 1) {}\n" \
+            "ActiveRecord::Base.connection.execute(\"UPDATE ar_internal_metadata SET value = 'development' " \
+            "WHERE key = 'environment'\")"
+    { "" => "does not say that it is a test database", noted => "is Rails' development database" }.each do |setup, why|
+      fresh_app do |app|
+        path = File.join(app, "storage/rails_test.sqlite3")
+        seen, printed = boot(format(script, setup), "SHARE_DB" => "1", "DB_PATH" => path, app: app)
+        assert_nil seen["error"], printed
+        name, message = seen["raised"]
+        assert_equal "Cybertrain::Rails::InProcess::Error", name
+        assert_match(/\Aconfig\.cybertrain\.database .*#{Regexp.escape("#{path} #{why}")}.*db:test:prepare/, message)
+        assert_equal 1, seen["rows"]
+      end
     end
   end
 

@@ -119,6 +119,29 @@ class RoutingTest < Minitest::Test
     assert_equal %w[files reports things v2], routes.named_routes.names.map(&:to_s).sort
   end
 
+  # "/:username" matches no dot: /robots.txt is not a user's page.
+  def test_a_path_that_ends_in_a_dynamic_segment_takes_no_format
+    routes = draw do
+      cybertrain "/users/:id"
+      cybertrain { all "/teams/team-:id" }
+      # One that is asked for.
+      cybertrain { get "/people/:id.:format" }
+      cybertrain "/pages(/:page)"
+      cybertrain "/docs/*file", via: :get
+      cybertrain { all "/:username" }
+      cybertrain "/:username"
+      get "/robots.txt", to: "routing_test/pages#show", format: false
+      get "/articles", to: "routing_test/pages#show"
+      get "/users/5.json", to: "routing_test/pages#show", format: false
+    end
+    assert_equal "/ann", get(routes, "/ann")[1]["path"]
+    assert_equal "/ann/posts.json", get(routes, "/ann/posts.json")[1]["path"]
+    assert_equal "/people/5.json", get(routes, "/people/5.json")[1]["path"]
+    assert_equal "rails", get(routes, "/robots.txt")[2]
+    assert_equal "rails", get(routes, "/articles.json")[2]
+    refute(routes.routes.any? { |route| route.path.spec.to_s.include?("ctrain_format") })
+  end
+
   def test_a_formats_route_has_the_options_of_its_path
     routes = draw do
       cybertrain "/reports", via: :get, constraints: ->(request) { request.params["ok"] == "1" }

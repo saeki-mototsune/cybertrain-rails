@@ -20,8 +20,9 @@ module Cybertrain
     # and WebSockets, are for a run with CYBERTRAIN_SPEC=server.
     module InProcess
       # The specs cannot run in process as they are set up, or need the
-      # server. Raised into the test: neither Rails nor
-      # config.on_unreachable answers for it.
+      # server. Raised into the test: config.on_unreachable never answers
+      # for it, and Rails only with show_exceptions = :all, where it is on
+      # stderr too (report).
       class Error < Cybertrain::Rails::Error; end
 
       LOADER = "cybertrain/preview/embedded".freeze
@@ -69,6 +70,10 @@ module Cybertrain
             files.each do |file|
               warn "[cybertrain] not loaded, the cybertrain application has its class: #{file.delete_prefix(root)}"
             end
+            unless files.empty?
+              warn "[cybertrain] if Rails still uses one of these (a controller of which only some actions moved), " \
+                   "name its class in config.cybertrain.spec_keep_rails"
+            end
             files
           end
         end
@@ -86,6 +91,7 @@ module Cybertrain
               refresh_generated_files(config)
               load_application(config)
               @leftovers&.attach_directories!
+              ::ActionDispatch::Request.prepend(RailsRoutes)
               @loaded = true
             end
           end
@@ -102,7 +108,7 @@ module Cybertrain
             load!
             remember_failure do
               Rails.config.test_clock = true
-              with_test_database { @app = loader.boot(database: Rails.config.database? ? :shared : :own) }
+              with_test_database { @app = boot_application(Rails.config.database? ? :shared : :own) }
             end
           end
         end
@@ -152,6 +158,28 @@ module Cybertrain
           given.map { |dir| File.expand_path(dir) }
         end
 
+        # Whether Rails renders what a request raises, an error page in
+        # place of the exception (config.action_dispatch.show_exceptions =
+        # :all).
+        def rendered?(env)
+          !["", "rescuable", "none", "false"].include?(env["action_dispatch.show_exceptions"].to_s)
+        end
+
+        # Writes an error of the set-up to stderr when the test will only see
+        # Rails' page for it.
+        def report(error, env)
+          warn "[cybertrain] #{error.message}" if rendered?(env)
+        end
+
+        # What an error says of a Rails route to a class of cybertrain's.
+        def moved_controller(request, name)
+          file = @leftovers&.file_of(name)
+          why = file ? "#{file} is not loaded, since" : "Rails has no such class:"
+          "#{request.request_method} #{request.path} is a Rails route to #{name}, but #{why} that class is the cybertrain " \
+            "application's in this process. If Rails still answers this route, name #{name.split("::").first} in " \
+            "config.cybertrain.spec_keep_rails; if not, delete the route"
+        end
+
         # What an error says of a request only the server can answer.
         def needs_server(what)
           "#{what}, which config.cybertrain.spec_mode = :inprocess cannot answer: " \
@@ -176,7 +204,27 @@ module Cybertrain
         rescue Rails::Error => e
           raise @failed = e
         rescue StandardError => e
-          raise @failed = Error.new("the cybertrain application cannot run in this process: #{e.message} (#{e.class})")
+          raise @failed = Error.new("the cybertrain application cannot run in this process: " \
+                                    "#{e.message} (#{e.class})#{place(e)}")
+        end
+
+        # ", at app/ctrain/app/models/article.rb:3": the line of the
+        # application an exception came through; the loader's own errors name
+        # their file.
+        def place(error)
+          return "" if !defined?(Cybertrain::Preview::Embedded) || error.is_a?(loader::Error)
+
+          line = error.backtrace&.find { |frame| loader.application_file?(frame) }
+          line ? ", at #{line.delete_prefix("#{Rails.config.rails_root}/")}" : ""
+        end
+
+        # The database is emptied after each test, so the loader wants proof
+        # that it is a test database.
+        def boot_application(database)
+          loader.boot(database: database)
+        rescue Cybertrain::Test::Bundle::Refused => e
+          whose = database == :shared ? "config.cybertrain.database shares Rails' test database" : "cybertrain's test database"
+          raise Error, "#{whose}, which is emptied after each test, but it cannot be used: #{e.message}"
         end
 
         def require_loader
@@ -223,18 +271,22 @@ module Cybertrain
                        "A library Ruby ships as a gem must be in the Gemfile's test group " \
                        "(net/smtp is gem \"net-smtp\")"
         rescue TypeError => e
-          # "superclass mismatch for class Session", "Billing is not a class".
+          # "superclass mismatch for class Session", "Billing is not a class";
+          # any other is a fault in the application.
+          raise unless e.message.match?(/superclass mismatch|is not a (?:class|module)\b/)
+
           raise Error, "#{e.message} (#{e.backtrace&.first}): this process has that name already, from Rails or a gem. " \
                        "Name it in config.cybertrain.spec_keep_rails, and cybertrain's gets another name in specs"
         end
 
         # The application may read config.env's variables, and the key of
         # the forwarded session, while it answers: they stay in this
-        # process's environment, but for a database's.
+        # process's environment, but for a database's, and win over what it
+        # had, as they do in the server's.
         def export(config)
           kept = config.extra_env
           kept[ForwardedSession::KEY_VARIABLE] = config.forward_session_key if config.forward_session?
-          kept.except(*DATABASE_VARIABLES).each { |name, value| ENV[name] ||= value }
+          kept.except(*DATABASE_VARIABLES).each { |name, value| ENV[name] = value }
         end
 
         # The configuration was read when the application was loaded, maybe
@@ -273,3 +325,4 @@ end
 
 require "cybertrain/rails/in_process/leftovers"
 require "cybertrain/rails/in_process/exchange"
+require "cybertrain/rails/in_process/rails_routes"

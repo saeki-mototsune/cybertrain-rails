@@ -4,7 +4,7 @@ class ExchangeController < ApplicationController
   allow_unauthenticated_access
 
   def echo
-    names = %w[host x-user-id x-custom x-forwarded-for x-forwarded-proto content-type content-length cookie]
+    names = %w[host x-user-id x-custom x-forwarded-for x-forwarded-proto content-type content-length cookie accept]
     lines = names.map { |name| "#{name}=#{request.header(name)}" }
     lines << "method=#{request.method}"
     lines << "path=#{request.path}"

@@ -48,6 +48,13 @@ module Cybertrain
           end
         end
 
+        # The file, from Rails' root, that was not loaded because the
+        # application defines name; nil for any other name.
+        def file_of(name)
+          file = @files.key(name)
+          file && shown(file)
+        end
+
         # After the application is loaded.
         def attach_directories!
           @files.merge(@directories).each { |path, name| raise_missing(path, name) unless Object.const_defined?(name) }
@@ -69,20 +76,21 @@ module Cybertrain
         # module that is only written around another definition (the Admin of
         # Admin::ArticlesController): Rails may have that one too.
         def application_constants
-          loader = Cybertrain::Preview::Embedded
-          files = Dir.glob(loader::DEFINING_CODE, base: @root).grep_v(loader::TEST_PROGRAM)
-          paths = files.flat_map do |file|
-            own = File.basename(file, ".rb").delete("_").downcase
-            found = loader::Source::Definitions.of(File.join(@root, file)).classes
-            found.reject { |path| path.last.to_s.downcase != own && around_another?(path, found) }
-          end
-          core = loader::CoreExtensions::NAMES
-          paths.uniq.reject { |path| path.any? { |name| @renamed.include?(name.to_s) } || core.include?(path.first) }
-               .map { |path| path.join("::") }.to_set
+          defined = Cybertrain::Preview::Embedded.application_definitions(@root)
+          names = defined.flat_map { |file, found| found.reject { |name| namespace_only?(name, file, found) } }
+          names.reject { |name| name.split("::").intersect?(@renamed) }.to_set
         end
 
-        def around_another?(path, found)
-          found.any? { |other| other.size > path.size && other.first(path.size) == path }
+        # A class around another one is defined there, whatever the file's
+        # name is (`class Order; class Line` in orders.rb): only a module may
+        # be a mere namespace.
+        def namespace_only?(name, file, found)
+          last = name.split("::").last
+          return false if found.none? { |other| other.start_with?("#{name}::") }
+          return false if last.downcase == File.basename(file, ".rb").delete("_").downcase
+
+          text = File.read(File.join(@root, file), encoding: "UTF-8").scrub
+          !text.match?(/^[^#\n]*\bclass\s+(?:\w*::)*#{Regexp.escape(last)}\b(?!::)/)
         end
 
         # {directory => the name of its namespace, "" for the top level}:

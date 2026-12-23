@@ -106,8 +106,9 @@ module Cybertrain
               @supervisor&.ensure_running
               WebSocket.request?(env) ? open_websocket(env) : forward(env, request_class)
             end
-          rescue InProcess::Error
+          rescue InProcess::Error => e
             # What the specs' set-up or mode must change: never an answer.
+            InProcess.report(e, env)
             raise
           rescue Error => e
             handled = unreachable_response(env, e, payload)
@@ -259,11 +260,15 @@ module Cybertrain
         method = env["REQUEST_METHOD"]
         raise InProcess::Error, InProcess.needs_server("#{method} #{path} opens a WebSocket") if WebSocket.request?(env)
 
-        headers = upstream_headers(env)
+        headers = net_http_headers(method, path).merge(upstream_headers(env))
         body = whole_input(env)
+        if METHODS[method]::REQUEST_HAS_BODY && (!body.empty? || present?(env["CONTENT_LENGTH"]))
+          headers["content-type"] ||= "application/x-www-form-urlencoded"
+        end
         headers["content-length"] ||= body.bytesize.to_s unless body.empty?
         status, sent, body = InProcess.call(method, path, headers, body, "127.0.0.1") do |error|
-          raise error if raise_application_error?(env)
+          # As a Rails controller's exception.
+          raise error if env.key?("action_dispatch.show_exceptions") && !InProcess.rendered?(env)
 
           warn "[cybertrain] #{method} #{path} raised, and is answered 500 " \
                "(config.action_dispatch.show_exceptions is :all):\n#{error.full_message(highlight: false, order: :top)}"
@@ -274,11 +279,10 @@ module Cybertrain
         [status, response_headers, buffer_for_etag?(status, response_headers) ? body : Chunks.new(body)]
       end
 
-      # Whether what the application raised goes on into the test, as a
-      # Rails controller's exception does unless the application renders
-      # them all (config.action_dispatch.show_exceptions = :all).
-      def raise_application_error?(env)
-        [:rescuable, :none, false].include?(env["action_dispatch.show_exceptions"])
+      # The headers Net::HTTP gives a request that lacks them (Accept,
+      # User-Agent), and forward's Accept-Encoding.
+      def net_http_headers(method, path)
+        METHODS[method].new(path, "accept-encoding" => "identity").to_hash.transform_values { |values| values.join(", ") }
       end
 
       # The request's body, whoever has read it before; back at its start

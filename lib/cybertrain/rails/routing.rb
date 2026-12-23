@@ -27,7 +27,9 @@ module Cybertrain
     #
     # A format after the path reaches cybertrain too, as Rails' own
     # `resources` takes one: /reports.json with `cybertrain "/reports"` (not
-    # with `strip_prefix: true`, which would leave a format of nothing).
+    # with `strip_prefix: true`, which would leave a format of nothing, nor
+    # where the path ends in a dynamic segment: "/:username" would take
+    # /robots.txt).
     #
     # Each route is an ordinary Rails route whose endpoint is the proxy, so
     # it takes part in `bin/rails routes`, `scope`, `constraints` and the
@@ -61,7 +63,7 @@ module Cybertrain
           match "*ctrain_path", to: proxy, via: via, format: false, as: nil, **options
         else
           match normalized, to: proxy, via: via, format: false, as: as, **options
-          unless strip_prefix
+          if !strip_prefix && Routing.format_after?(normalized)
             match "#{normalized}#{FORMAT}", to: proxy, via: via, format: false, as: nil, **options
           end
           match "#{normalized}/*ctrain_path", to: proxy, via: via, format: false, as: nil, **options
@@ -99,6 +101,12 @@ module Cybertrain
         text
       end
 
+      # Whether a format may follow path (without trailing slashes): only
+      # after a last segment that is fixed text.
+      def self.format_after?(path)
+        !path.empty? && !path.split("/").last.match?(/[:*]/)
+      end
+
       # path without its leading and trailing slashes.
       def self.trim_slashes(path)
         text = chomp_slashes(path)
@@ -133,7 +141,7 @@ module Cybertrain
           proxy = proxy_for(etag)
           normalized = Routing.chomp_slashes(path.to_s)
           @mapper.match(normalized.empty? ? "/" : normalized, to: proxy, via: :all, format: false, **options)
-          unless normalized.empty?
+          if Routing.format_after?(normalized)
             @mapper.match("#{normalized}#{FORMAT}", to: proxy, via: :all, format: false, **options, as: nil)
           end
           @mapper.match("#{normalized}/*ctrain_path", to: proxy, via: :all, format: false)
