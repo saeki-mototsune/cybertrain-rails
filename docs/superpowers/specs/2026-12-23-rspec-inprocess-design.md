@@ -1,7 +1,8 @@
 # Existing RSpec specs against CyberTrain code, in process
 
 Status: agreed with Saeki on 2026-12-23 ("OK それで進めて"). The changes marked
-"checked first" came out of the checks made before the implementation.
+"checked first" came out of the checks made before the implementation, those
+marked "as built" out of the implementation.
 
 ## Why
 
@@ -26,6 +27,11 @@ serve request and system specs only, and a model spec has nothing to call.
   before it sets up its autoloads (ignoring one later breaks on a reload, and
   is too late under `config.eager_load`, which generated test.rb files turn on
   in CI).
+- As built: the setting is read after config/initializers, in the test
+  environment only and with the cybertrain routes on. The step that ignores
+  the leftovers is among Rails' last initializers (its Finisher), before the
+  autoloader is set up: as one of the railtie's or the application's own it
+  moved other initializers, or was moved by them.
 
 ### Isolation
 
@@ -39,7 +45,8 @@ serve request and system specs only, and a model spec has nothing to call.
   ViewComponent, ApplicationController, ApplicationHelpers, ApplicationHelper,
   ApplicationRecord, ApplicationJob, ApplicationMailer. The application adds
   its own with `config.cybertrain.spec_keep_rails = %w[Current]`: the Rails
-  class keeps the name.
+  class keeps the name. As built: a group that describes such a class tests
+  Rails', and is named on stderr.
 - Every other class of app/ctrain keeps its name. Rails files that define the
   same constant are ignored by Zeitwerk and listed once at boot.
 - bootsnap keeps working for Rails' files (checked first).
@@ -54,6 +61,13 @@ serve request and system specs only, and a model spec has nothing to call.
   that touch CyberTrain's models only: each example runs in
   `Cybertrain::DB.begin_test_transaction`.
 - SQLite and MySQL 8.0 (both checked first).
+- As built, for a SQLite file both sides share: Rails' sqlite3 gem carries an
+  SQLite library of its own, and two libraries in one process undo each
+  other's file locks, which lost rows and damaged the file. A gate
+  (`in_process/gate.rb`) lets one side in at a time, the other waiting; a
+  wait for an open transaction ends in an error after 4 seconds, any other
+  after 30. One connection is kept open, so that Rails closing its last one
+  does not delete the write-ahead log.
 
 ### Specs
 
@@ -63,6 +77,12 @@ serve request and system specs only, and a model spec has nothing to call.
 - controller: `described_class < Cybertrain::Controller` gets an example group
   of its own: `get :show, params:, session:`, `response`, `assigns`,
   `controller`, `render_template`, `redirect_to`.
+- helper (as built): `helper` is the object the application's views have, not
+  Action View's.
+- view, routing (as built): they test Rails' own files, so they are left out
+  while the routes are on (`filter_run_excluding type:`), as is any example
+  that only Rails can pass (`full_description:`), without a change to a spec
+  file. One that asks for a controller that moved is an error that says so.
 - `travel_to`, `freeze_time`, `travel_back` move `Cybertrain::Clock` too.
 - `have_enqueued_mail`-style checks: ActionMailer::Base.deliveries receives
   what CyberTrain delivers in tests. `have_enqueued_job` works for

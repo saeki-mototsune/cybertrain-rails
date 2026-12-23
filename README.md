@@ -657,8 +657,9 @@ source with `CYBERTRAIN_ENV=test`, as in development.
 config.cybertrain.spec_mode = :inprocess
 ```
 
-The cybertrain application is then loaded into the test process, beside
-Rails, and run by the same Ruby: nothing is compiled, no server is started,
+It needs cybertrain 0.7.0 or later. The cybertrain application is then loaded
+into the test process, beside Rails, and run by the same Ruby: nothing is
+compiled, no server is started,
 a request to a cybertrain route is a method call, and a spec can use the
 application's classes (`Article.create!`). The routes, `forward_headers`,
 `forward_session`, the default headers, `etag: true`, the moved clock, and the
@@ -667,7 +668,9 @@ tests above work as with the server. `CYBERTRAIN_SPEC=server` (or
 
 **A pass in process does not accept the compiled program.** The same source
 runs there under CRuby, which takes Ruby that Spinel does not compile, or
-compiles to something else. Keep a run with `CYBERTRAIN_SPEC=server` in CI, and
+compiles to something else, and with Rails' core extensions loaded:
+`title.truncate(20)` or `name.present?` in `app/ctrain` works in process and
+may not compile. Keep a run with `CYBERTRAIN_SPEC=server` in CI, and
 let that one decide whether a page moves.
 
 The framework comes from the application's own lock file (`cybertrain spin
@@ -694,7 +697,11 @@ A controller of which only some actions moved is one of those: with
 `cybertrain do get "/articles" end` and Rails' own route to
 `articles#show`, both sides need their `ArticlesController`. Name it (for
 `Admin::ArticlesController`, name `Admin`). Until then a request to the Rails
-route is an error that says so.
+route is an error that says so. A spec that describes a kept class tests
+Rails': `describe ArticlesController` passes whatever the moved actions do, and
+the first such group is named on stderr. Test those with request specs, or
+describe `CybertrainArticlesController`; `cybertrain: false` on the group says
+that Rails' is meant. `describe ApplicationHelper` is the same.
 
 An initializer that loads a leftover file is an error that names the file.
 
@@ -887,7 +894,8 @@ What each type of spec gets:
 | request, system, feature | cybertrain answers; needs the tag. Real browsers work | the same, through the server |
 | model | cybertrain's class, with FactoryBot, shoulda-matchers and `raise_error(ActiveRecord::RecordInvalid)` | no: the class is Rails' |
 | controller | `get`, `post`... go through the whole application: middleware, `before_action`, views (always rendered). `assigns`, `render_template`, `redirect_to`, `session`, `flash`, `cookies` work; `controller` can be stubbed | no |
-| mailer, job, helper | cybertrain's class. A helper's `SafeString` needs `.to_s` before `include` | no |
+| mailer, job | cybertrain's class | no |
+| helper | `helper` is the object cybertrain's views have, without Action View's helpers, so `tag.span` left in a moved helper fails. Its `SafeString` needs `.to_s` before `include` | no |
 | view, routing | no: they test Rails' own views and routes | no |
 
 A group described by a class of `app/ctrain` is tagged by itself. View and
@@ -1049,22 +1057,22 @@ bundle install
 bundle exec rake test
 ```
 
-They need `railties`, `actionpack`, `activerecord`, `sqlite3`, `rack`,
-`webrick`, `puma`, `rspec-rails`, `capybara` and `net-smtp`, and use a stand-in server
-and a stand-in `cybertrain` command, not Spinel. The `RailsSession` concern
+The gems they need are in the `Gemfile`. They use a stand-in server and a
+stand-in `cybertrain` command, not Spinel. The `RailsSession` concern
 the generator writes runs there under CRuby, on what the proxy signed; after
 changing it, also build a cybertrain application that includes it.
 
-The tests of `spec_mode = :inprocess` run a real cybertrain application and
-are skipped unless `CYBERTRAIN_LOAD_PATH` names the framework and its
-packages:
+The tests of `spec_mode = :inprocess` run a real cybertrain application
+(`test/in_process_test.rb`, `test/in_process_gate_test.rb`,
+`test/rspec_inprocess_test.rb`) and are skipped unless `CYBERTRAIN_LOAD_PATH`
+names the framework and its packages:
 
 ```sh
 CYBERTRAIN_LOAD_PATH=/src/CyberTrain:/src/spinel-http:/src/spinel-mysql:/src/spinel-telemetry \
-  bundle exec ruby -Itest test/in_process_test.rb
+  bundle exec rake test
 ```
 
-CI checks the framework out at the ref named at the top of
+CI checks the framework out at the commit named at the top of
 `.github/workflows/test.yml`, so none is skipped there, and runs
 [examples/migrated](examples/migrated): its specs on Rails' code, in process
 and through the compiled server, and `bin/mutations`, which breaks
