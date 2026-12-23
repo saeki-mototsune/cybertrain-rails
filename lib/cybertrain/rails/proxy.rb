@@ -262,7 +262,7 @@ module Cybertrain
 
         headers = net_http_headers(method, path).merge(upstream_headers(env))
         body = whole_input(env)
-        if METHODS[method]::REQUEST_HAS_BODY && (!body.empty? || present?(env["CONTENT_LENGTH"]))
+        if !body.empty? || (METHODS[method]::REQUEST_HAS_BODY && present?(env["CONTENT_LENGTH"]))
           headers["content-type"] ||= "application/x-www-form-urlencoded"
         end
         headers["content-length"] ||= body.bytesize.to_s unless body.empty?

@@ -283,13 +283,15 @@ class InProcessTest < Minitest::Test
       out["delete"] = lines.call(session.response)
       # Rails read the body for a parameter first (forward_headers does), and may again.
       # Without a type, a form's, as Net::HTTP sends it.
-      raw = Rack::MockRequest.env_for("/exchange/echo", method: "POST", input: "text=raw")
-      raw.delete("CONTENT_TYPE")
-      raw["rack.input"].read
-      status, _, body = Rails.application.call(raw)
-      text = +""
-      body.each { |chunk| text << chunk }
-      out["raw"] = [status, text[/^text=(.*)$/, 1], text[/^accept=(.*)$/, 1]]
+      out["raw"] = %w[POST DELETE].map do |verb|
+        raw = Rack::MockRequest.env_for("/exchange/echo", method: verb, input: "text=raw")
+        raw.delete("CONTENT_TYPE")
+        raw["rack.input"].read
+        status, _, body = Rails.application.call(raw)
+        text = +""
+        body.each { |chunk| text << chunk }
+        [status, *%w[text accept content-type].map { |name| text[/^#{name}=(.*)$/, 1] }]
+      end
 
       crumbs = get("/exchange/crumbs")
       out["cookies"] = Array(crumbs.headers["set-cookie"]).join("\n").scan(/^(\w+)=(\d)/)
@@ -327,7 +329,7 @@ class InProcessTest < Minitest::Test
     assert_equal ["POST", "記事", "23"], seen["post"].values_at("method", "text", "body")
     assert_equal ["記事", ""], [seen["multipart"]["text"], seen["multipart"]["query"]]
     assert_equal %w[DELETE gone], seen["delete"].values_at("method", "text")
-    assert_equal [200, "raw", "*/*"], seen["raw"]
+    assert_equal [[200, "raw", "*/*", "application/x-www-form-urlencoded"]] * 2, seen["raw"]
     assert_equal [%w[first 1], %w[second 2]], seen["cookies"]
     # The application's own header stays; Rails' defaults fill the rest;
     # no ETag, as when the body comes from the server.
