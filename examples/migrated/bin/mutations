@@ -21,6 +21,11 @@ MUTATIONS = [
    "/articles POST /create with invalid parameters renders a response with 422 status"],
   ["app/controllers/comments_controller.rb", "@article.comments.find(params[:id])", "Comment.find(params[:id])",
    "Comments DELETE /articles/:article_id/comments/:id does not delete another article's comment"],
+  # Rails' own line, which the helper object of Rails' specs would run.
+  ["app/helpers/articles_helper.rb",
+   'Cybertrain::Html.tag("span", { class: "badge badge-#{article.status}" }, article.status.capitalize)',
+   'tag.span(article.status.capitalize, class: "badge badge-#{article.status}")',
+   "ArticlesHelper#status_badge names the status"],
   ["app/views/articles/_page.html.erb", "<%= render article.comments %>", "",
    "Articles writes an article and comments on it"]
 ].freeze

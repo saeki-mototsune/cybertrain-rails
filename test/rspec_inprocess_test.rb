@@ -94,6 +94,20 @@ class RSpecInProcessTest < Minitest::Test
     assert_specs(1, "controllers/csrf_spec.rb", env: { "CSRF" => "1" })
   end
 
+  def test_helper_specs_have_what_a_view_of_the_application_has
+    assert_specs(5, "helpers")
+  end
+
+  def test_a_group_of_a_class_that_stays_rails_is_named
+    out = assert_specs(7, "kept", env: { "KEEP" => "Authentication ArticlesController" })
+    named = out.scan(/\[cybertrain\] (\S+) describes Rails' (\w+), not the cybertrain application's, which is (\w+) here/)
+    assert_equal [
+      ["./spec/kept/application_helper_spec.rb:4", "ApplicationHelper", "CybertrainApplicationHelper"],
+      ["./spec/kept/controller_spec.rb:4", "ArticlesController", "CybertrainArticlesController"]
+    ], named, out
+    refute_match(/describes Rails'/, assert_specs(nil, "helpers", "controllers/rails_controller_spec.rb"))
+  end
+
   def test_request_specs
     assert_specs(6, "requests")
   end

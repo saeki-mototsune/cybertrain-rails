@@ -80,7 +80,8 @@ module Cybertrain
             end
             unless files.empty?
               warn "[cybertrain] if Rails still uses one of these (a controller of which only some actions moved), " \
-                   "name its class in config.cybertrain.spec_keep_rails"
+                   "name its class in config.cybertrain.spec_keep_rails: a spec that describes it then tests Rails', and " \
+                   "request specs test what moved"
             end
             files
           end
@@ -340,7 +341,7 @@ module Cybertrain
           $LOAD_PATH.unshift(*@packages)
           if @packages.none? { |dir| File.file?(File.join(dir, "#{LOADER}.rb")) }
             raise Error, "there is no #{LOADER} in #{@packages.join(", ")}: config.cybertrain.spec_mode = :inprocess " \
-                         "needs a cybertrain release that has it (or run with CYBERTRAIN_SPEC=server)"
+                         "needs cybertrain 0.7.0 or later (or run with CYBERTRAIN_SPEC=server)"
           end
           require LOADER
         end

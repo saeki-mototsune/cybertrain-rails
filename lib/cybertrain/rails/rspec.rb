@@ -37,14 +37,18 @@ module Cybertrain
     # :model`), and a group described by one of them (a model, controller,
     # mailer, job or any other class or module of app/ctrain) is tagged by
     # itself (`cybertrain: false` keeps it from that). A
-    # controller's type: :controller specs get ControllerExampleGroup; every
-    # spec gets Compatibility and MailAndJobs. An untagged example that wrote
+    # controller's type: :controller specs get ControllerExampleGroup, a
+    # helper's type: :helper specs HelperExampleGroup; every spec gets Compatibility and MailAndJobs. An untagged example that wrote
     # through the application is cleaned up after as well, and the first one
     # of a run is named on stderr: its rows were out of rspec-rails'
     # transaction. On a database shared with Rails that transaction is
     # committed when the application first writes, and the example goes on as
     # a tagged one (Isolation.leave_rails_transaction says why).
     module RSpec
+      # The types of spec whose subject is what a route answers with, or, for
+      # the last two, always Rails'.
+      BY_ROUTE = %i[request system feature view routing].freeze
+
       # Included into tagged groups (and the example of a tagged example).
       #
       # rspec-rails' FixtureSupport sets use_transactional_tests from
@@ -97,8 +101,39 @@ module Cybertrain
 
         # Whether a class or module is the application's own.
         def moved?(described)
-          file = described.is_a?(Module) && described.name && Object.const_source_location(described.name)&.first
-          file ? Cybertrain::Preview::Embedded.application_file?(file) : false
+          application_constants(described).any? { |_, value| value.equal?(described) }
+        end
+
+        # The application's constants a class or module may be, or be a
+        # namesake of, as {name in this process => value}: a renamed one
+        # (config.spec_keep_rails) answers `name` as the compiled program has
+        # it, which is Rails' here.
+        def application_constants(described)
+          parts = described.is_a?(Module) ? described.name.to_s.split("::") : []
+          renamed = parts.each_index.map { |i| [*parts[0...i], "Cybertrain#{parts[i]}", *parts[(i + 1)..]] }
+          [parts, *renamed].reject(&:empty?).map { |path| path.join("::") }.each_with_object({}) do |name, found|
+            file = Object.const_defined?(name) && Object.const_source_location(name)&.first
+            found[name] = Object.const_get(name) if file && Cybertrain::Preview::Embedded.application_file?(file)
+          end
+        end
+
+        # A group of a class that stays Rails' although the application has
+        # its own (config.spec_keep_rails, ApplicationHelper) tests Rails',
+        # and says so once on stderr. Not where the class is not what is
+        # tested (a request goes by the routes), nor with `cybertrain: false`.
+        def tell_kept(example)
+          described = example.metadata[:described_class]
+          return if (@told ||= {}).key?(described)
+          return if example.metadata[:cybertrain] == false || BY_ROUTE.include?(example.metadata[:type])
+
+          @told[described] = true
+          own = application_constants(described)
+          return if own.empty? || own.value?(described)
+
+          warn "[cybertrain] #{example.example_group.metadata[:location]} describes Rails' #{described}, not the " \
+               "cybertrain application's, which is #{own.keys.first} here: nothing in this group tests that one. " \
+               "Describe #{own.keys.first}, or test what moved with request specs (`cybertrain: false` on the group: " \
+               "Rails' is meant). Only the first group of each class is named"
         end
 
         def not_supported(what, hint = nil)
@@ -152,7 +187,7 @@ module Cybertrain
         def in_process? = InProcess.enabled? && InProcess.loaded?
 
         def install_in_process(config)
-          %w[routes compatibility mail_and_jobs controller_example_group context_rows].each do |file|
+          %w[routes compatibility mail_and_jobs controller_example_group helper_example_group context_rows].each do |file|
             require "cybertrain/rails/rspec/#{file}"
           end
           Compatibility.install
@@ -160,6 +195,7 @@ module Cybertrain
           config.include MailAndJobs::Matchers
           config.include Routes.helpers, cybertrain: true
           ControllerExampleGroup.install
+          HelperExampleGroup.install
           InProcess.boot_on_demand!
           InProcess::Isolation.commits = true
           ContextRows.install(config)
@@ -171,6 +207,7 @@ module Cybertrain
           # example (TestHelper.cleanup = :transaction).
           config.prepend_before(:each, cybertrain: true) { InProcess.before_test }
           config.around do |example|
+            RSpec.tell_kept(example)
             ContextRows.example_started
             example.run
           ensure
