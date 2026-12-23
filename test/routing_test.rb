@@ -130,6 +130,9 @@ class RoutingTest < Minitest::Test
       cybertrain "/docs/*file", via: :get
       cybertrain { all "/:username" }
       cybertrain "/:username"
+      # The path may end before what is optional.
+      cybertrain "/:username(/posts)"
+      cybertrain { all "/:username(/posts(/new))" }
       get "/robots.txt", to: "routing_test/pages#show", format: false
       get "/articles", to: "routing_test/pages#show"
       get "/users/5.json", to: "routing_test/pages#show", format: false
@@ -140,6 +143,17 @@ class RoutingTest < Minitest::Test
     assert_equal "rails", get(routes, "/robots.txt")[2]
     assert_equal "rails", get(routes, "/articles.json")[2]
     refute(routes.routes.any? { |route| route.path.spec.to_s.include?("ctrain_format") })
+  end
+
+  def test_a_format_follows_a_path_whose_every_end_is_fixed_text
+    routes = draw do
+      cybertrain "/reports(/daily)"
+      cybertrain "(/news)"
+      cybertrain "/teams/:id/posts(/drafts)"
+    end
+    %w[/reports.json /reports/daily.json /news.json /teams/5/posts.json /teams/5/posts/drafts.json].each do |path|
+      assert_equal path, get(routes, path)[1]["path"]
+    end
   end
 
   def test_a_formats_route_has_the_options_of_its_path

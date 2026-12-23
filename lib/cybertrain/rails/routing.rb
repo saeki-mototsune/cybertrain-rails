@@ -102,9 +102,19 @@ module Cybertrain
       end
 
       # Whether a format may follow path (without trailing slashes): only
-      # after a last segment that is fixed text.
+      # after a last segment that is fixed text, with and without each part
+      # in parentheses ("/:username(/posts)" may end in either).
       def self.format_after?(path)
-        !path.empty? && !path.split("/").last.match?(/[:*]/)
+        ends = endings(path).filter_map { |ending| chomp_slashes(ending).split("/").last }
+        ends.any? && ends.none?(/[:*]/)
+      end
+
+      # path with and without what is optional in it.
+      def self.endings(path)
+        optional = path[/\([^()]*\)/]
+        return [path] unless optional
+
+        endings(path.sub(optional) { "" }) + endings(path.sub(optional) { optional[1..-2] })
       end
 
       # path without its leading and trailing slashes.
