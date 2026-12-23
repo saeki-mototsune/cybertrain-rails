@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
 
+env:
+  # The framework the tests run on: a ref of saeki-mototsune/CyberTrain, named
+  # here only. It moves to main once the framework's pull request from this
+  # branch is merged.
+  CYBERTRAIN_REF: claude/project-thread-6qjmh2
+
 # A new push to a pull request cancels the run still going for its previous
 # commit. A push to main is in a group of its own (its run id), so it is
 # never cancelled.
@@ -28,4 +34,71 @@ jobs:
         with:
           ruby-version: ${{ matrix.ruby }}
           bundler-cache: true
+      # Without it the in-process tests are skipped.
+      - uses: ./.github/actions/framework
+        with:
+          ref: ${{ env.CYBERTRAIN_REF }}
       - run: bundle exec rake test
+
+  # examples/migrated: the same spec files on Rails' code, then on the
+  # cybertrain code that replaced it, loaded into the rspec process.
+  migrated-app:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: examples/migrated
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+          working-directory: examples/migrated
+      - uses: ./.github/actions/framework
+        with:
+          ref: ${{ env.CYBERTRAIN_REF }}
+      - name: Specs on Rails' code
+        run: bundle exec rspec
+        env:
+          CYBERTRAIN_ROUTES: "off"
+      - name: Specs on cybertrain, in process
+        run: bundle exec rspec
+      - name: The specs fail when app/ctrain is broken
+        run: bundle exec bin/mutations
+
+  # The request and system specs once more, through the compiled server.
+  # Spinel comes from the fork's image or this repository's cache in seconds,
+  # and is built (minutes) when neither has it; compiling the application took
+  # about 4 minutes on 4 cores.
+  migrated-app-server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: examples/migrated
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+          working-directory: examples/migrated
+      - uses: ./.github/actions/framework
+        with:
+          ref: ${{ env.CYBERTRAIN_REF }}
+      - name: Install the cybertrain command
+        working-directory: vendor/cybertrain
+        run: |
+          gem build cybertrain.gemspec --output /tmp/cybertrain.gem
+          gem install --local --no-document /tmp/cybertrain.gem
+      - name: Install Spinel from the fork's image
+        working-directory: vendor/cybertrain
+        run: script/spinel-from-image || echo "::warning::no prebuilt Spinel; it is restored from the cache or built"
+      # The framework's own action: keeps what is installed, else builds it.
+      - uses: ./vendor/cybertrain/.github/actions/setup-cybertrain
+        with:
+          framework-path: vendor/cybertrain
+      - name: Specs on cybertrain, compiled
+        run: bundle exec rspec spec/requests spec/system
+        env:
+          CYBERTRAIN_SPEC: server

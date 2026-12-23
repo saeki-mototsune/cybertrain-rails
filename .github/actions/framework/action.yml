@@ -1,0 +1,41 @@
+# The cybertrain framework, for the tests that load it: checked out at the
+# ref the workflow names (CYBERTRAIN_REF in test.yml) into vendor/cybertrain,
+# with CYBERTRAIN_LOAD_PATH naming it and its spin packages for the steps
+# after this one. It takes Ruby, and no Spinel.
+name: The cybertrain framework
+description: Check out CyberTrain and set CYBERTRAIN_LOAD_PATH.
+
+inputs:
+  ref:
+    description: The branch, tag or commit of saeki-mototsune/CyberTrain.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@v4
+      with:
+        repository: saeki-mototsune/CyberTrain
+        ref: ${{ inputs.ref }}
+        path: vendor/cybertrain
+        persist-credentials: false
+
+    - name: Install the libraries the framework loads
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y libsqlite3-dev zlib1g-dev libssl-dev
+
+    # Its own script fetches the commit of each package that its spin.lock
+    # pins, with git.
+    - name: Set CYBERTRAIN_LOAD_PATH
+      shell: bash
+      working-directory: vendor/cybertrain
+      run: |
+        path="$PWD"
+        for package in spinel-http spinel-mysql spinel-telemetry; do
+          directory="$(ruby script/spin_package_path.rb "$package")"
+          test -d "$directory"
+          path="$path:$directory"
+        done
+        echo "CYBERTRAIN_LOAD_PATH=$path" >> "$GITHUB_ENV"
