@@ -1,0 +1,5 @@
+<div id="<%= dom_id comment %>">
+  <strong><%= comment.author %></strong>
+  <%= simple_format comment.body %>
+  <%= button_to "Delete comment", article_comment_path(comment.article, comment), method: :delete %>
+</div>
