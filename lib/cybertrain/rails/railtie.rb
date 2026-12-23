@@ -1,4 +1,4 @@
-require "rails/railtie"
+require "rails"
 
 module Cybertrain
   module Rails
@@ -26,7 +26,14 @@ module Cybertrain
       # to the cybertrain application are kept from Zeitwerk, which must hear
       # of it before it is set up; after the application's initializers,
       # which may hold its inflections and config.cybertrain's settings.
-      initializer "cybertrain.ignore_leftovers", after: :load_config_initializers, before: :setup_main_autoloader do
+      #
+      # Among Rails' last initializers, where that set-up is. As one of this
+      # railtie's, `after: :load_config_initializers` would run the
+      # application's config/initializers before the gems listed after this
+      # one, in every environment. As one of the application's, Rails would
+      # put the application's own after it, and it before config/initializers
+      # with one that has to be.
+      ::Rails::Application::Finisher.initializer("cybertrain.ignore_leftovers", before: :setup_main_autoloader) do
         InProcess.ignore_leftovers!(::Rails.autoloaders) if InProcess.enabled?
       end
 

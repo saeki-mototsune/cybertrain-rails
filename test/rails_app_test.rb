@@ -56,6 +56,27 @@ class RailsAppTest < Minitest::Test
     assert_includes lines[4].split(","), "rails.example"
   end
 
+  # A gem listed after this one is set up before config/initializers, which
+  # may use it or change what it set.
+  def test_the_railtie_leaves_the_order_of_the_boot_alone
+    initializers = File.join(@dir, "initializers")
+    FileUtils.mkdir_p(initializers)
+    File.write(File.join(initializers, "application.rb"), "$order << :config_initializers\n")
+    %w[production development test].each do |env|
+      out = run_in_app(<<~RUBY, "RAILS_ENV" => env)
+        $order = []
+        require "./config/application"
+        class LaterGem < Rails::Railtie
+          initializer("later_gem.setup") { $order << :later_gem }
+        end
+        Rails.application.config.paths["config/initializers"] << #{initializers.inspect}
+        Rails.application.initialize!
+        p $order
+      RUBY
+      assert_equal "[:later_gem, :config_initializers]", out.lines.last.chomp, env
+    end
+  end
+
   # A proxied response gets the headers Rails adds to a controller's
   # (config.action_dispatch.default_headers, the application's own
   # included), below what the server sent.

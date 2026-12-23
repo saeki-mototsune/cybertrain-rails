@@ -146,6 +146,19 @@ class InProcessTest < Minitest::Test
     end
   end
 
+  # HTMLReport is html_report.rb by an inflection of config/initializers.
+  def test_leftovers_are_looked_for_after_the_initializers_whatever_the_application_adds
+    fresh_app do |app|
+      File.write("#{app}/config/application.rb", <<~RUBY, mode: "a")
+        InProcessApp::Application.initializer("early", before: :load_config_initializers) {}
+      RUBY
+      seen, printed = boot(CLASSES, app: app)
+      assert_nil seen["error"]
+      assert_equal "cybertrain", seen["title"]
+      assert_match(%r{not loaded.*app/models/html_report\.rb}, printed)
+    end
+  end
+
   def test_a_reload_brings_no_leftover_back
     seen, = boot(<<~RUBY, "RELOAD" => "1")
       before = [Article, Legacy].map(&:object_id)
