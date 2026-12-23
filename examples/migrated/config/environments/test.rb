@@ -39,4 +39,26 @@ Rails.application.configure do
 
   # Raise error when a before_action's only/except options reference missing actions.
   config.action_controller.raise_on_missing_callback_actions = true
+
+  # cybertrain: specs run on app/ctrain, loaded into the rspec process. An
+  # application shares the database in config/initializers/cybertrain.rb, for
+  # every environment.
+  config.cybertrain.database = :primary
+  config.cybertrain.spec_mode = :inprocess
+end
+
+# Without a change to a spec file: which specs go through the cybertrain
+# routes, and which only Rails' code can pass. Usually in spec/rails_helper.rb.
+if defined?(RSpec.configure) && Rails.application.config.cybertrain.routes_enabled?
+  RSpec.configure do |config|
+    config.define_derived_metadata(file_path: %r{/spec/(requests|system)/}) { |metadata| metadata[:cybertrain] = true }
+    # Rails' own views and routes; the pages are in the request and system specs.
+    config.filter_run_excluding type: ->(type) { %i[view routing].include?(type) }
+    config.filter_run_excluding full_description: Regexp.union(
+      # Session values are Strings.
+      "ArticlesController GET #show assigns the article and remembers it",
+      # cybertrain's ApplicationController rescues the error and answers 404.
+      "ArticlesController GET #show raises for a missing article"
+    )
+  end
 end

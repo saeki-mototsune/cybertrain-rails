@@ -1,4 +1,7 @@
 Rails.application.routes.draw do
+  cybertrain "/articles"
+  cybertrain { get "/", as: nil }
+
   resources :articles do
     resources :comments, only: %i[ create destroy ]
   end

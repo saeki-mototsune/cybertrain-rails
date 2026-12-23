@@ -1,0 +1,59 @@
+#!/usr/bin/env ruby
+# Proof that the specs run on app/ctrain: breaks one line of it at a time, in
+# a copy, and expects the in-process run to fail in the examples named, and
+# the same specs on Rails' code (CYBERTRAIN_ROUTES=off) still to pass.
+#
+#   bundle exec bin/mutations
+require "fileutils"
+require "open3"
+require "tmpdir"
+
+Encoding.default_external = Encoding::UTF_8
+
+APP = File.expand_path("..", __dir__)
+MUTATIONS = [
+  # file of app/ctrain, line, what replaces it, an example that must fail
+  ["app/models/article.rb", "validates :title, presence: true, length", "validates :title, length",
+   "Article validations is expected to validate that :title cannot be empty/falsy"],
+  ["app/models/article.rb", 'where(status: "published")', 'where(status: "draft")',
+   "Article scopes finds the published ones"],
+  ["app/controllers/articles_controller.rb", "render :new, status: :unprocessable_content", "render :new",
+   "/articles POST /create with invalid parameters renders a response with 422 status"],
+  ["app/controllers/comments_controller.rb", "@article.comments.find(params[:id])", "Comment.find(params[:id])",
+   "Comments DELETE /articles/:article_id/comments/:id does not delete another article's comment"],
+  ["app/views/articles/_page.html.erb", "<%= render article.comments %>", "",
+   "Articles writes an article and comments on it"]
+].freeze
+
+# In a copy beside this directory: the paths in Gemfile and spin.toml are
+# relative.
+def specs_of_a_copy(variables = {})
+  copy = Dir.mktmpdir("mutated-", File.dirname(APP))
+  FileUtils.cp_r(File.join(APP, "."), copy)
+  FileUtils.rm_rf(File.join(copy, "tmp"))
+  yield File.join(copy, "app/ctrain")
+  environment = { "BUNDLE_GEMFILE" => File.join(copy, "Gemfile"), "CYBERTRAIN_SPEC" => nil, "CYBERTRAIN_ROUTES" => nil }
+  output, status = Open3.capture2e(environment.merge(variables), "bundle", "exec", "rspec", "--no-color", chdir: copy)
+  [output, status.success?]
+ensure
+  FileUtils.rm_rf(copy)
+end
+
+missed = MUTATIONS.reject do |file, line, replacement, example|
+  output, passed = specs_of_a_copy do |ctrain|
+    path = File.join(ctrain, file)
+    source = File.read(path)
+    abort "#{file} has no #{line.inspect}: change bin/mutations with it" unless source.include?(line)
+    File.write(path, source.sub(line) { replacement })
+  end
+  detected = !passed && output.lines.grep(/^rspec /).any? { |failed| failed.include?(example) }
+  puts "#{detected ? "detected" : "MISSED"} #{file}: #{line}"
+  puts output.lines.last(40) unless detected
+  detected
+end
+
+output, passed = specs_of_a_copy("CYBERTRAIN_ROUTES" => "off") do |ctrain|
+  MUTATIONS.each { |file, *| File.write(File.join(ctrain, file), "raise 'not for Rails'\n") }
+end
+puts passed ? "Rails' code passes with app/ctrain broken" : output.lines.last(40)
+abort "the specs do not tell app/ctrain from Rails' code" unless passed && missed.empty?
