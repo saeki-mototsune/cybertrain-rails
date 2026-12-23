@@ -156,6 +156,20 @@ RSpec.describe Article, type: :model do
     expect { Article.where(id: 0).first! }.to raise_error(ActiveRecord::RecordNotFound, /Article/)
   end
 
+  it "asks for a row by id or conditions" do
+    article = create(:article, title: "One")
+    expect(Article.exists?(article.id)).to be true
+    expect(Article.exists?(article.id.to_s)).to be true
+    expect(Article.exists?(0)).to be false
+    expect(Article.exists?(nil)).to be true
+    expect(Article.exists?(false)).to be false
+    expect(Article.exists?(title: "One")).to be true
+    expect(Article.where(title: "Two").exists?(article.id)).to be false
+    expect(Article.where(title: "One").exists?).to be true
+    expect(Article.exists?).to be true
+    expect { Article.exists?(["title = ?", "One"]) }.to raise_error(ArgumentError, /exists\?/)
+  end
+
   it "reads and writes a record by name" do
     article = create(:article, title: "One")
     article.update!(title: "Two")

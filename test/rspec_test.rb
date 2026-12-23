@@ -45,7 +45,7 @@ class RSpecTest < Minitest::Test
   def test_tagged_examples_commit_and_clean_up_untagged_ones_roll_back
     out, status = rspec("spec/requests/articles_spec.rb", "spec/requests/plain_spec.rb", "spec/system/articles_spec.rb")
     assert status.success?, out
-    assert_match(/10 examples, 0 failures/, out)
+    assert_match(/11 examples, 0 failures/, out)
     # The untagged examples' rows were rolled back; the last example,
     # tagged, left nothing behind, not even the fixture; the table named
     # in keep_tables kept its row.

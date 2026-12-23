@@ -8,9 +8,10 @@ module Cybertrain
       class Exchange
         BODYLESS = [204, 304].freeze
 
-        def initialize(app, request)
+        def initialize(app, request, raise_client_faults: false)
           @app = app
           @request = request
+          @raised_from = raise_client_faults ? 400 : 500
         end
 
         # Yields what the application raised, before the 500.
@@ -30,7 +31,7 @@ module Cybertrain
           raise
         rescue StandardError => e
           status = Cybertrain::ClientError.status_for(e)
-          yield e if status >= 500
+          yield e if status >= @raised_from
           failure(status)
         end
 

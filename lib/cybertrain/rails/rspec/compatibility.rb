@@ -274,6 +274,19 @@ module Cybertrain
           end
 
           def take(limit = nil) = limit ? to_a.first(limit) : to_a.first
+          # Article.exists?(3), Article.exists?(title: "One").
+          def exists?(*given)
+            return FRAMEWORK if given.empty?
+
+            case (condition = given.first)
+            when false then false
+            when nil, true then exists?
+            when Hash then where(condition).exists?
+            when Integer, String then where(id: condition.to_i).exists?
+            else raise ArgumentError, "exists? takes an id or a Hash of conditions, not #{condition.inspect}"
+            end
+          end
+
           def first! = first || none!
           def last! = last || none!
 
@@ -296,7 +309,7 @@ module Cybertrain
 
         # What a model passes on to all: Article.pluck(:title).
         module DelegatedMethods
-          %i[pluck take second third second_to_last first! last! many? none? sample].each do |name|
+          %i[pluck take second third second_to_last first! last! many? none? sample exists?].each do |name|
             define_method(name) { |*args, &block| all.public_send(name, *args, &block) }
           end
         end

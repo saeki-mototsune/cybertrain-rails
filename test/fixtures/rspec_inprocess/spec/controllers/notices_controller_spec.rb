@@ -87,6 +87,8 @@ RSpec.describe NoticesController, type: :controller do
     delete :destroy, params: { id: 1 },
                      session: { session_id: signed.id, password_key: Cybertrain::Password.session_key(user.password_digest) }
     expect(response).to redirect_to(notices_path)
+    expect(response).to redirect_to(notices_url)
+    expect(notices_url).to eq "http://test.host/notices"
     expect(response).to redirect_to(action: :index)
     expect(response).not_to redirect_to("/elsewhere")
     expect(session[:gone]).to eq "1"
@@ -104,6 +106,12 @@ RSpec.describe NoticesController, type: :controller do
     expect(response).to have_http_status(:service_unavailable)
     bypass_rescue
     expect { get :closed_page }.to raise_error(NoticesController::Closed)
+  end
+
+  it "raises for a missing parameter, as Rails' controller specs do" do
+    expect { post :demand }.to raise_error(ActionController::ParameterMissing, /notice/)
+    post :demand, params: { notice: { text: "x" } }
+    expect(response).to have_http_status(:no_content)
   end
 
   it "answers HEAD" do

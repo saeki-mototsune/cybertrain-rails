@@ -17,6 +17,14 @@ RSpec.describe "Articles through cybertrain", type: :request do
     expect(Category.pluck(:name)).to eq(["kept"])
   end
 
+  it "takes a record as the place a response redirects to" do
+    article = Article.create!(title: "moved")
+    get "/ctrain/moved/#{article.id}"
+    expect(response).to redirect_to(article)
+    expect(response).to redirect_to(action: "index", controller: "hello", id: article.id)
+    expect(response).not_to redirect_to(Article.first)
+  end
+
   it "sends the time a test travelled to" do
     expect(server_sees["test_time"]).to be_nil
     travel_to(Time.utc(2001, 2, 3, 4, 5, 6)) do

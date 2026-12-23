@@ -19,6 +19,7 @@ module CybertrainRailsTest
     SPEC_ROUTES = <<~RUBY.freeze
       get "/notices/closed", to: "notices#closed_page"
       get "/notices/fresh", to: "notices#fresh"
+      post "/notices/demand", to: "notices#demand"
       get "/notices/mailed", to: "notices#mailed"
       get "/notices/absent", to: "notices#absent"
       get "/notices/taken", to: "exchange#echo"

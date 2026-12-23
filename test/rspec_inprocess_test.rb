@@ -65,7 +65,7 @@ class RSpecInProcessTest < Minitest::Test
   end
 
   def test_compatibility_is_for_specs_alone
-    assert_specs(22, "models/compatibility_spec.rb")
+    assert_specs(23, "models/compatibility_spec.rb")
   end
 
   def test_shoulda_matchers_pass_and_refuse
@@ -84,9 +84,9 @@ class RSpecInProcessTest < Minitest::Test
   end
 
   def test_controller_specs
-    assert_specs(21, "controllers/notices_controller_spec.rb", "controllers/rails_controller_spec.rb")
+    assert_specs(22, "controllers/notices_controller_spec.rb", "controllers/rails_controller_spec.rb")
     # With rails-controller-testing, whose assigns is for Action Controller's.
-    assert_specs(21, "controllers/notices_controller_spec.rb", "controllers/rails_controller_spec.rb",
+    assert_specs(22, "controllers/notices_controller_spec.rb", "controllers/rails_controller_spec.rb",
                  env: { "CONTROLLER_TESTING" => "1" })
   end
 
@@ -95,7 +95,20 @@ class RSpecInProcessTest < Minitest::Test
   end
 
   def test_request_specs
-    assert_specs(3, "requests")
+    assert_specs(6, "requests")
+  end
+
+  def test_system_specs
+    assert_specs(1, "system")
+  end
+
+  def test_view_and_routing_specs_of_what_moved_say_to_leave_them_out
+    out, status = rspec("rails_own")
+    refute status.success?
+    assert_match(/^3 examples, 2 failures$/, out)
+    assert_match(/a view spec tests Rails' own views, and ArticlesController is the cybertrain application's/, out)
+    assert_match(/a routing spec tests Rails' own routes, and .*CYBERTRAIN_ROUTES=off/, out)
+    refute_match(/name ArticlesController in/, out)
   end
 
   def test_jobs_and_mail

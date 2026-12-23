@@ -131,8 +131,10 @@ module Cybertrain
         # Runs a request: [status, {lowercase name => [values]}, [body]], as
         # the server would have sent it over HTTP. What the application
         # raises is raised; with a block, it is given to the block, and the
-        # answer is the server's 500 when the block returns.
-        def call(method, path, headers, body, remote_addr)
+        # answer is the server's 500 when the block returns. A client's
+        # fault (a missing parameter) is the server's 400, or with
+        # raise_client_faults raised as the rest.
+        def call(method, path, headers, body, remote_addr, raise_client_faults: false)
           raise BadGateway, "cybertrain is out of reach (server_unreachable)" if @unreachable
 
           Isolation.commit_rails_test
@@ -140,7 +142,7 @@ module Cybertrain
           Isolation.check_thread!("#{method} #{path}")
           request = Cybertrain::Request.new(method, path, headers, body, remote_addr)
           Gate.enter(:cybertrain, "#{method} #{path}") do
-            Exchange.new(app, request).run { |error| block_given? ? yield(error) : raise(error) }
+            Exchange.new(app, request, raise_client_faults: raise_client_faults).run { |error| block_given? ? yield(error) : raise(error) }
           end
         end
 
@@ -237,6 +239,9 @@ module Cybertrain
 
         # What an error says of a Rails route to a class of cybertrain's.
         def moved_controller(request, name)
+          only_rails = defined?(Cybertrain::Rails::RSpec) && Cybertrain::Rails::RSpec.only_rails(name)
+          return only_rails if only_rails
+
           file = @leftovers&.file_of(name)
           why = file ? "#{file} is not loaded, since" : "Rails has no such class:"
           "#{request.request_method} #{request.path} is a Rails route to #{name}, but #{why} that class is the cybertrain " \

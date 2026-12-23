@@ -47,6 +47,11 @@ class NoticesController < ApplicationController
 
   def fresh = head(200)
 
+  def demand
+    params.require(:notice)
+    head 204
+  end
+
   def mailed
     NoticeMailer.sold("a@example.com").deliver_now
     head 204

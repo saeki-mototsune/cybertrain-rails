@@ -52,8 +52,10 @@ module Cybertrain
 
           # name_path and name_url of each named route, as the application
           # has them. A route Rails answers itself has its own helper of the
-          # same name first (through super, which reaches the integration
-          # session's too); one that only leads to cybertrain has not.
+          # same name first (super, or the integration session's and the
+          # system test's, which they answer through method_missing); one
+          # that only leads to cybertrain has not. A URL has the host the
+          # spec's requests go to.
           def helpers
             @helpers ||= Module.new.tap do |mod|
               all.reject { |route| route.name.empty? }.uniq(&:name).each { |route| define_helpers(mod, route) }
@@ -70,6 +72,18 @@ module Cybertrain
             # Behind the route's constraints; an endpoint's own app is itself.
             app = app.app while app.respond_to?(:app) && !app.app.equal?(app)
             !route.nil? && !app.is_a?(Proxy)
+          end
+
+          # Where a spec's requests go, as "http://www.example.com".
+          def url_root(example, given)
+            place = if example.is_a?(ControllerExampleGroup)
+                      { protocol: example.request.protocol, host: example.request.host, port: example.request.optional_port }
+                    elsif example.respond_to?(:url_options)
+                      example.url_options.slice(:protocol, :host, :port)
+                    else {}
+                    end
+            place = place.merge(given)
+            place[:host] ? ::ActionDispatch::Http::URL.full_url_for(place) : Cybertrain.url_root
           end
 
           # The class's name in the application's source, where Rails' own
@@ -97,10 +111,11 @@ module Cybertrain
           def define_helpers(mod, route)
             %w[path url].each do |kind|
               helper = :"#{route.name}_#{kind}"
-              generated = ::Gen::UrlHelpers.instance_method(helper)
+              generated = ::Gen::UrlHelpers.instance_method(:"#{route.name}_path")
               mod.define_method(helper) do |*args, **options|
                 if Routes.rails?(route.name)
                   next super(*args, **options) if defined?(super)
+                  next method_missing(helper, *args, **options) if respond_to_missing?(helper, false)
 
                   next ::Rails.application.routes.url_helpers.public_send(helper, *args, **options)
                 end
@@ -109,7 +124,11 @@ module Cybertrain
                 given = options.transform_keys(&:to_s)
                 keys = route.keys.drop(args.size)
                 args += keys.map { |key| given.delete(key) } if (keys - given.keys).empty?
-                generated.bind_call(UrlHost.instance, *args, given)
+                next generated.bind_call(UrlHost.instance, *args, given) if kind == "path"
+
+                given, place = given.partition { |name, _| !%w[host port protocol].include?(name) }.map(&:to_h)
+                root = Routes.url_root(self, place.transform_keys(&:to_sym))
+                root + generated.bind_call(UrlHost.instance, *args, given)
               end
             end
           end

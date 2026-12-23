@@ -16,11 +16,18 @@ module Cybertrain
         KEY = :cybertrain_rails_controller_client
 
         # Prepended to Cybertrain::Controller: tells the client of the thread
-        # which controller and action answer its request.
+        # which controller and action answer its request, and raises a
+        # client's fault (a missing parameter) that no rescue_from took, as
+        # Rails' controller specs do; the framework answers it 400.
         module Watched
           def process(action, ...)
             ControllerClient.current&.answered_by(self, action)
             super
+          end
+
+          def rescue_with_handler(error)
+            super
+            raise error if ControllerClient.current && !error.equal?(@rescued_exception)
           end
         end
 
@@ -209,7 +216,8 @@ module Cybertrain
           @answered = nil
           Thread.current[KEY] = self
           begin
-            status, sent, body = InProcess.call(method, path, headers, input, @request.remote_addr || "127.0.0.1")
+            status, sent, body = InProcess.call(method, path, headers, input, @request.remote_addr || "127.0.0.1",
+                                                 raise_client_faults: true)
           ensure
             Thread.current[KEY] = nil
             keep_controller

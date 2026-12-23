@@ -59,6 +59,7 @@ module Cybertrain
       # example's singleton class, where a class attribute cannot reach).
       module ExampleGroup
         extend ActiveSupport::Concern
+        include Redirects
 
         included do
           if Cybertrain::Rails.config.routes_enabled? && !RSpec.rails_transaction? && respond_to?(:use_transactional_tests=) && !singleton_class?
@@ -103,6 +104,19 @@ module Cybertrain
         def not_supported(what, hint = nil)
           raise NotSupported, "#{what} is not supported for cybertrain code in this process " \
                               "(config.cybertrain.spec_mode = :inprocess)#{": #{hint}" if hint}"
+        end
+
+        # What the running example is told when its type tests Rails' own
+        # files alone, and it asks for a controller that moved; nil for the
+        # other types.
+        def only_rails(controller)
+          type = ::RSpec.current_example&.metadata&.fetch(:type, nil)
+          tested = { view: "views", routing: "routes" }[type]
+          return if tested.nil?
+
+          "a #{type} spec tests Rails' own #{tested}, and #{controller} is the cybertrain application's in this process: " \
+            "leave this spec out of the run (config.filter_run_excluding type: :#{type}), and test the page with a " \
+            "request or controller spec. With CYBERTRAIN_ROUTES=off it still tests Rails'"
         end
 
         # Whether Rails keeps the transactions of its own database in a

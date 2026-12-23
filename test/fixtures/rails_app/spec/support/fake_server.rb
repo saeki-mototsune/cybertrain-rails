@@ -1,6 +1,6 @@
 # Stands in for `cybertrain server`: answers every request with the titles
 # of the articles in DB_PATH, read on a connection of its own, and the
-# test clock it was given.
+# test clock it was given. /ctrain/moved/N redirects to /articles/N.
 require "socket"
 require "json"
 require "sqlite3"
@@ -20,7 +20,8 @@ loop do
   db.close
   body = JSON.generate("path" => path, "articles" => titles, "test_time" => headers["x-cybertrain-test-time"],
                        "test_clock" => ENV["CYBERTRAIN_TEST_CLOCK"])
-  client.write("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n" \
+  head = path.to_s.start_with?("/ctrain/moved/") ? "302 Found\r\nlocation: /articles/#{path.split("/").last}" : "200 OK"
+  client.write("HTTP/1.1 #{head}\r\ncontent-type: application/json\r\n" \
                "content-length: #{body.bytesize}\r\nconnection: close\r\n\r\n#{body}")
   client.close
 end

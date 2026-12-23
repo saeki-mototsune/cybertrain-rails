@@ -1,6 +1,7 @@
 require "socket"
 require "active_support/concern"
 require "cybertrain/rails"
+require "cybertrain/rails/redirects"
 
 module Cybertrain
   module Rails
@@ -57,6 +58,7 @@ module Cybertrain
     #   assert_headers_match_rails { get "/api/v1/rates" }
     module TestHelper
       extend ActiveSupport::Concern
+      include Redirects
 
       included do
         if Cybertrain::Rails.config.routes_enabled?
