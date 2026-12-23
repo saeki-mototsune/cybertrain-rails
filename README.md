@@ -663,9 +663,12 @@ a request to a cybertrain route is a method call, and a spec can use the
 application's classes (`Article.create!`). The routes, `forward_headers`,
 `forward_session`, the default headers, `etag: true`, the moved clock, and the
 tests above work as with the server. `CYBERTRAIN_SPEC=server` (or
-`inprocess`) wins over the setting, and `CYBERTRAIN_ROUTES=off` over both. A
-pass in process does not say that the application compiles: keep a run with
-`CYBERTRAIN_SPEC=server` and `cybertrain build` in CI.
+`inprocess`) wins over the setting, and `CYBERTRAIN_ROUTES=off` over both.
+
+**A pass in process does not accept the compiled program.** The same source
+runs there under CRuby, which takes Ruby that Spinel does not compile, or
+compiles to something else. Keep a run with `CYBERTRAIN_SPEC=server` in CI, and
+let that one decide whether a page moves.
 
 The framework comes from the application's own lock file (`cybertrain spin
 flags`). Without the CLI, name the directories of the framework and its
@@ -695,6 +698,10 @@ route is an error that says so.
 
 An initializer that loads a leftover file is an error that names the file.
 
+**In Minitest**, Active Job's and Action Mailer's assertions see Active Job's
+queue only: `assert_no_enqueued_jobs` says nothing about a job cybertrain
+enqueued. In RSpec they count both ("RSpec").
+
 **The database.** With `config.cybertrain.database` cybertrain connects to
 Rails' test database as it is (each parallel worker's own). Without it,
 cybertrain's test database is made afresh, `storage/test.sqlite3` or, in
@@ -705,11 +712,27 @@ Rails' test database is accepted only when it says that it is one:
 `environment` is `test` in its `ar_internal_metadata` table, as
 `bin/rails db:test:prepare` writes it.
 
+On a SQLite file that both sides share, Rails and cybertrain take turns: a
+browser's request waits while the test runs an Active Record statement, and
+the other way round. One side cannot be asked for something while the other
+has a transaction open, so this ends in an error after 4 seconds that names
+the line the transaction began at:
+
+```ruby
+Article.transaction do
+  Article.create!(title: "x")
+  visit "/articles"   # waits for the transaction, which waits for the page
+end
+```
+
+MySQL, and a database of cybertrain's own, need no turns.
+
 **Errors.** What a cybertrain action raises is raised into the test, as a
 Rails controller's exception is with `config.action_dispatch.show_exceptions`
 `:rescuable` or `:none`. With `:all` the answer is the test server's (500,
 "Internal Server Error"), and the exception goes to stderr. A client's
-fault (a missing parameter) is its 400 in each case.
+fault (a missing parameter) is its 400 in each case; an RSpec controller spec
+raises it, as Rails' does.
 
 An event stream or a WebSocket raises an error that says to run the spec
 with `CYBERTRAIN_SPEC=server`. With `show_exceptions` `:all` Rails renders
@@ -779,17 +802,29 @@ or not.
 # test/test_helper.rb or spec/rails_helper.rb
 Cybertrain::Rails::TestHelper.keep_tables = %w[countries]  # reference data a migration filled
 Cybertrain::Rails::TestHelper.cleanup = nil                # you clean up yourself (DatabaseCleaner)
+Cybertrain::Rails::TestHelper.cleanup = :transaction       # in process only: rolled back, which is faster
 ```
 
 With `cleanup = nil` nothing is deleted; the tests still run outside
 transactions, so a DatabaseCleaner set up for them must use `:deletion` or
 `:truncation`, not `:transaction`. Only `ActiveRecord::Base`'s database is
-cleaned: with several, clean the others yourself.
+cleaned: with several, clean the others yourself. In process,
+`Cybertrain::Rails::InProcess.clean_database!` empties cybertrain's own
+database, its jobs and its cache too: with `cleanup = nil`, call it after each
+example.
+
+`:transaction` is not for a real browser, whose requests come from another
+thread, nor, with a shared database, for tests that write through Active
+Record: both are errors that say so.
+
+Rows made once for a group (`before(:all)`, `before(:suite)`) are deleted
+after its first example. Make them in `before(:each)`, or name tables of
+reference data in `keep_tables`.
 
 ### RSpec
 
-The request and system specs written for a Rails controller can run,
-unchanged, against the cybertrain application that replaced it.
+The specs written for a Rails feature can run, unchanged, on the cybertrain
+code that replaced it.
 
 ```ruby
 # spec/rails_helper.rb
@@ -809,12 +844,9 @@ true`). A tagged example starts the server first (once for the process, as
 above), runs outside rspec-rails' transaction, so the rows it creates,
 FactoryBot's included, are committed and cybertrain sees them, and is
 cleaned up after. Untagged examples keep `use_transactional_fixtures`.
-Any spec type works: request specs, and system and feature specs, whose
-browser goes through Rails' (Capybara's) server and from there to
-cybertrain.
 
-To compare the two implementations, keep the Rails route after the
-cybertrain one and run the same specs twice:
+Leave the Rails code and its route in place while you compare, the route after
+the cybertrain one:
 
 ```ruby
 # config/routes.rb
@@ -822,10 +854,24 @@ cybertrain "/articles"
 resources :articles   # the controller it replaced
 ```
 
+With `config.cybertrain.spec_mode = :inprocess` (above) one suite then runs
+three ways:
+
 ```sh
-CYBERTRAIN_ROUTES=off bundle exec rspec spec/requests/articles_spec.rb   # Rails' controller
-bundle exec rspec spec/requests/articles_spec.rb                         # cybertrain
+CYBERTRAIN_ROUTES=off bundle exec rspec                          # Rails' code
+bundle exec rspec                                                # app/ctrain, in the rspec process
+CYBERTRAIN_SPEC=server bundle exec rspec spec/requests spec/system   # app/ctrain, compiled
 ```
+
+- **Rails' code**: before the move, and to tell a spec that was always broken
+  from one the move broke.
+- **In process**: while you work. It starts in seconds, runs model and
+  controller specs too, and a failure has a backtrace into `app/ctrain`.
+- **Compiled**: before the page goes live, and in CI. The first run compiles
+  the application (minutes).
+
+[examples/migrated](examples/migrated) is a Rails application moved this way,
+with the spec files it had before, and CI runs it with each command.
 
 `CYBERTRAIN_ROUTES=off` (or `0`, `false`; `config.cybertrain.routes_enabled
 = false`) turns every `cybertrain` route into a pass to the routes drawn
@@ -833,6 +879,82 @@ after it, before anything else: no server is started, the tag changes
 nothing (transactions stay on, nothing is cleaned up), and a module
 included in a Minitest class does nothing either. With no later route, a
 path is Rails' 404. The switch works outside tests too, in development.
+
+What each type of spec gets:
+
+| Type | In process | Compiled |
+| --- | --- | --- |
+| request, system, feature | cybertrain answers; needs the tag. Real browsers work | the same, through the server |
+| model | cybertrain's class, with FactoryBot, shoulda-matchers and `raise_error(ActiveRecord::RecordInvalid)` | no: the class is Rails' |
+| controller | `get`, `post`... go through the whole application: middleware, `before_action`, views (always rendered). `assigns`, `render_template`, `redirect_to`, `session`, `flash`, `cookies` work; `controller` can be stubbed | no |
+| mailer, job, helper | cybertrain's class. A helper's `SafeString` needs `.to_s` before `include` | no |
+| view, routing | no: they test Rails' own views and routes | no |
+
+A group described by a class of `app/ctrain` is tagged by itself. View and
+routing specs have nothing of cybertrain's to test: leave them out while the
+routes are on, with any example only Rails can pass, and cover the page with a
+request spec:
+
+```ruby
+# spec/rails_helper.rb
+RSpec.configure do |config|
+  if Cybertrain::Rails.config.routes_enabled?
+    config.filter_run_excluding type: ->(type) { %i[view routing].include?(type) }
+    config.filter_run_excluding rails_only: true   # it "...", rails_only: true
+    # or by name, without touching the spec file
+    config.filter_run_excluding full_description: /GET #show raises for a missing article/
+  end
+end
+```
+
+Leaving an example untagged does not send it to Rails' controller: while the
+routes are on, the request still goes to cybertrain.
+
+**Jobs and mail, in process.** `have_enqueued_job` and `have_enqueued_mail`
+without a class, and `assert_enqueued_jobs`, `assert_enqueued_emails`,
+`assert_emails` and the like, count cybertrain's jobs and mail beside Active
+Job's; `have_enqueued_job(NotifyJob).with("comment_id" => 1)`,
+`perform_enqueued_jobs` and `ActionMailer::Base.deliveries` work.
+`enqueued_jobs` read directly holds Active Job's only.
+
+**shoulda-matchers** that work on cybertrain's models:
+`validate_presence_of`, `validate_length_of` (`is_at_least`, `is_at_most`),
+`validate_inclusion_of` (`in_array`), `validate_numericality_of`
+(`only_integer`, `is_greater_than`), `validate_uniqueness_of` (`scoped_to`),
+`allow_value`, `have_many`, `have_one`, `belong_to` (`dependent`,
+`class_name`, `optional`, `required`) and `have_db_column`. Others are not
+promised, among them `define_enum_for`, `validate_confirmation_of`,
+`have_secure_password`, `have_one_attached`, `accept_nested_attributes_for`,
+`have_db_index`, and `through:` and polymorphic associations.
+
+**Not supported in process**, with an error that says so: `controller do ...
+end`, `routes { ... }`, event streams and WebSockets (use
+`CYBERTRAIN_SPEC=server`), `have_performed_job`, `assert_performed_with`,
+`on_queue`, `at_priority`, `have_enqueued_mail(...).with(...)`,
+`assert_enqueued_email_with`.
+
+**Where cybertrain differs from Rails**, a spec differs too:
+
+- a session value is a String (`session[:last_article_id]` is `"81"`);
+- `Cybertrain::RecordNotFound` is a 404 only where the application rescues it,
+  so a controller spec sees the 404 and no exception;
+- a missing `belongs_to` parent is `errors[:article_id]`, "can't be blank";
+- `Article.new.id` is 0, `[article] == Article.all` is false (`Article.all ==
+  [article]` is true), and there is no `destroyed?`, `sum`, `minimum` or
+  `maximum`;
+- a job takes one Hash.
+
+**With the compiled server**, what looks inside the handling of a request
+cannot pass, because it happens in another process:
+
+- `assigns`, `render_template`, `expect_any_instance_of(ArticlesController)`
+  and other expectations on the controller;
+- `session[...]` in a request spec: cybertrain has its own session cookie, and
+  only reads what `forward_session` sends of Rails'
+  (the response's cookies and what the pages show can be checked);
+- `ActionMailer::Base.deliveries`, `have_enqueued_job`, `have_enqueued_mail`
+  for mail cybertrain sends and jobs it enqueues (check their effect, a row in
+  `cybertrain_jobs` for instance, or test them in process).
 
 Time helpers reach the server. The test server is started with
 `CYBERTRAIN_TEST_CLOCK=1`, and while `travel_to` or `freeze_time` has moved
@@ -843,37 +965,6 @@ server in the test environment with that variable set (cybertrain refuses
 the variable elsewhere), and the proxy drops a header of that name that the
 browser sent. The clock is the server's, so it is moved for one request at
 a time: parallel workers each have a server of their own.
-
-Some expectations cannot pass against cybertrain, because they look inside
-Rails' handling of the request, which no longer happens:
-
-- `assigns`, `render_template`, `expect_any_instance_of(ArticlesController)`
-  and other expectations on the controller;
-- `session[...]` in a request spec: cybertrain has its own session cookie, and
-  only reads what `forward_session` sends of Rails'
-  (the response's cookies and what the pages show can be checked);
-- `ActionMailer::Base.deliveries`, `have_enqueued_job`, `have_enqueued_mail`
-  for mail cybertrain sends and jobs it enqueues: they happen in its process
-  (check their effect, a row in `cybertrain_jobs` for instance, or test them
-  with `cybertrain test`).
-
-Leaving such an example untagged does not send it to Rails' controller:
-while the routes are on, the request still goes to cybertrain (the tag only
-starts the server and turns the transaction off). Run them only in the
-comparison run, with the routes off, and skip them otherwise:
-
-```ruby
-# spec/rails_helper.rb
-RSpec.configure do |config|
-  config.filter_run_excluding rails_only: true if Cybertrain::Rails.config.routes_enabled?
-end
-
-# spec/requests/articles_spec.rb
-it "assigns the articles", rails_only: true do
-  get articles_path
-  expect(assigns(:articles)).to eq([articles(:one)])
-end
-```
 
 ## Rake tasks
 
@@ -911,11 +1002,11 @@ In `config/initializers/cybertrain.rb` or `config/application.rb`:
 | `config.cybertrain.default_headers` | `true` | add Rails' `config.action_dispatch.default_headers` to proxied responses, where cybertrain sent no header of that name; `false`: none; a Hash: these (see "The headers Rails adds") |
 | `config.cybertrain.etag_max_bytes` | `1048576` | the largest body an `etag: true` route reads whole for `Rack::ETag` |
 | `config.cybertrain.websocket_max_connections` | `400` | the most WebSocket connections one Rails process relays; past it 503; `0`: none (see "WebSocket") |
-| `config.cybertrain.spec_mode` | `:server` | in the test environment, `:inprocess` runs the application inside the test process (see "In the test process, without a compile"); `CYBERTRAIN_SPEC` wins |
+| `config.cybertrain.spec_mode` | `:server` | in the test environment, `:inprocess` runs the application inside the test process (see "In the test process, without a compile"); `CYBERTRAIN_SPEC` (`server`, `inprocess`) wins |
 | `config.cybertrain.spec_keep_rails` | `[]` | with `:inprocess`, names that stay Rails' |
 | `config.cybertrain.spec_load_path` | `CYBERTRAIN_LOAD_PATH`, else `cybertrain spin flags` | with `:inprocess`, the directories of the framework and its packages |
 | `config.cybertrain.test_clock` | `false` (`true` once tests start the server) | send a moved `Time.now` as `X-Cybertrain-Test-Time` |
-| `Cybertrain::Rails::TestHelper.cleanup` | `:deletion` | after each test that used the server; `nil`: none (see "Cleaning up") |
+| `Cybertrain::Rails::TestHelper.cleanup` | `:deletion` | after each test that used the server; `:transaction`: rolled back, in process only; `nil`: none (see "Cleaning up") |
 | `Cybertrain::Rails::TestHelper.keep_tables` | `[]` | tables the cleanup leaves as they are |
 
 ## What the proxy does
@@ -971,4 +1062,18 @@ packages:
 ```sh
 CYBERTRAIN_LOAD_PATH=/src/CyberTrain:/src/spinel-http:/src/spinel-mysql:/src/spinel-telemetry \
   bundle exec ruby -Itest test/in_process_test.rb
+```
+
+CI checks the framework out at the ref named at the top of
+`.github/workflows/test.yml`, so none is skipped there, and runs
+[examples/migrated](examples/migrated): its specs on Rails' code, in process
+and through the compiled server, and `bin/mutations`, which breaks
+`app/ctrain` a line at a time and expects them to fail. To run it here, put
+the framework in `vendor/cybertrain` (git-ignored):
+
+```sh
+git clone https://github.com/saeki-mototsune/CyberTrain vendor/cybertrain
+cd examples/migrated
+bundle install
+bundle exec rspec        # with CYBERTRAIN_LOAD_PATH, or the cybertrain command
 ```
