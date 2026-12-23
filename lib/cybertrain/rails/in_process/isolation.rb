@@ -14,6 +14,9 @@ module Cybertrain
         # a write.
         NO_ROWS = /\A\s*(?:SELECT|PRAGMA|SHOW|EXPLAIN|DESCRIBE|BEGIN|START|COMMIT|ROLLBACK|SAVEPOINT|RELEASE|SET|
                           ATTACH|DETACH|ANALYZE|CREATE|ALTER|DROP|USE|KILL)\b/ix
+        # One that takes no write lock, now or by what follows it.
+        NO_LOCK = /\A\s*(?:SELECT|PRAGMA|SHOW|EXPLAIN|DESCRIBE|COMMIT|ROLLBACK|SAVEPOINT|RELEASE|SET|ATTACH|DETACH|
+                          USE|KILL)\b/ix
         ACTIVE_RECORD_WRITE = /\A\s*(?:INSERT|UPDATE|DELETE|REPLACE|TRUNCATE)\b/i
         # The helpers of cybertrain/test_help/* and the framework file each
         # belongs to: those the application loads.
@@ -23,22 +26,29 @@ module Cybertrain
         # its connection, on SQLite and MySQL, but for scripts.
         module Statements
           def run_statement_now(sql, *rest)
-            Isolation.wrote! unless sql.match?(NO_ROWS)
+            Isolation.before_statement(sql)
             super
           end
 
           def exec_script(sql)
-            Isolation.wrote! unless sql.match?(NO_ROWS)
+            Isolation.before_statement(sql)
             super
           end
         end
 
-        # An Active Record write inside a test that holds the shared database
-        # in cybertrain's transaction (TestHelper.cleanup = :transaction).
+        # An Active Record write to the shared database while cybertrain has a
+        # transaction on it: the test's (TestHelper.cleanup = :transaction), or
+        # on SQLite any (leave_rails_transaction says why).
         class ActiveRecordWrites
           def start(_name, _id, payload)
             sql = payload[:sql].to_s
-            return unless Isolation.in_transaction? && Rails.config.database? && sql.match?(ACTIVE_RECORD_WRITE)
+            return unless Rails.config.database? && sql.match?(ACTIVE_RECORD_WRITE)
+
+            if !Isolation.in_transaction? && Isolation.sqlite? && Cybertrain::DB.in_transaction_here?
+              raise Error, "Active Record writes (#{sql[0, 80]}) inside a transaction of the cybertrain application's: on " \
+                           "SQLite the two connections cannot write at once"
+            end
+            return unless Isolation.in_transaction?
 
             raise Error, "Active Record writes (#{sql[0, 80]}) while this test runs in a transaction of the cybertrain " \
                          "application's connection (Cybertrain::Rails::TestHelper.cleanup = :transaction), which it " \
@@ -50,8 +60,14 @@ module Cybertrain
 
         @wrote = false
         @thread = nil
+        @commits = false
+        @committed = false
 
         class << self
+          # Whether every test's rows are deleted after it, a test that never
+          # said it uses cybertrain included (rspec.rb).
+          attr_writer :commits
+
           # Once the application is loaded: its test helpers, for the
           # subsystems it has. The top-level methods they and the framework's
           # harness define (assert_equal, travel_to, setup) are for its own
@@ -75,10 +91,46 @@ module Cybertrain
             begin_case
           end
 
-          def wrote! = @wrote = true
+          def before_statement(sql)
+            leave_rails_transaction unless sql.match?(NO_LOCK)
+            @wrote = true unless sql.match?(NO_ROWS)
+          end
+
+          def sqlite? = Database.kind_of(::ActiveRecord::Base.connection_db_config.adapter) == :sqlite
 
           # Whether the application's code has written since the last cleanup.
           def wrote? = @wrote
+
+          # Or a transaction of Rails' was committed for it.
+          def dirty? = @wrote || @committed
+
+          # Before cybertrain writes to the database it shares with Rails: the
+          # transaction rspec-rails opened for an untagged example is
+          # committed, so that both see each other's rows, and the example's
+          # are deleted after it.
+          #
+          # Any other open transaction of Active Record's is an error on
+          # SQLite. This process has two copies of the library, the sqlite3
+          # gem's and the one the framework links, and SQLite's locks do not
+          # hold between two copies in one process: both would write, and the
+          # file would be corrupt.
+          def leave_rails_transaction
+            return if in_transaction? || !Rails.config.database?
+
+            ::ActiveRecord::Base.connection_pool.with_connection do |connection|
+              next unless connection.transaction_open?
+
+              if connection.open_transactions == 1 && !connection.current_transaction.joinable? && @commits && TestHelper.cleanup
+                @committed = true
+                connection.commit_transaction
+              elsif sqlite?
+                raise Error, "the cybertrain application writes while Active Record has a transaction open on the same " \
+                             "SQLite database, where the two connections cannot write at once: end the transaction " \
+                             "first, or, when it is the test's own, tag the example `cybertrain: true` (Minitest: " \
+                             "include Cybertrain::Rails::TestHelper)"
+              end
+            end
+          end
 
           def in_transaction? = !@thread.nil?
 
@@ -130,7 +182,7 @@ module Cybertrain
           end
 
           def clean_rows
-            return unless @wrote && TestHelper.cleanup
+            return unless dirty? && TestHelper.cleanup
 
             Cybertrain::Preview::Embedded.clean_database!(keep: TestHelper.keep_tables) unless Rails.config.database?
             Cybertrain::DB.with do |connection|
@@ -140,6 +192,7 @@ module Cybertrain
               end
             end
             @wrote = false
+            @committed = false
           end
 
           # The harness records what a hook raises in place of raising it.

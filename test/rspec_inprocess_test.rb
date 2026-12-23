@@ -120,12 +120,12 @@ class RSpecInProcessTest < Minitest::Test
   end
 
   def test_an_untagged_example_that_wrote_is_cleaned_up_after_and_the_first_is_named
-    out = assert_specs(8, "untagged")
+    out = assert_specs(8, "untagged/untagged_spec.rb")
     assert_equal ["[cybertrain] ./spec/untagged/untagged_spec.rb:9 wrote through the cybertrain application"],
                  out.scan(/\[cybertrain\] \S+ wrote through the cybertrain application/)
     assert_equal 0, own_count("articles")
     shared do |env|
-      out = assert_specs(8, "untagged", env: env)
+      out = assert_specs(32, "untagged", env: env)
       assert_equal 1, out.scan("wrote through").size, out
       assert_equal 0, count(env["DB_PATH"], "articles")
     end

@@ -41,7 +41,9 @@ module Cybertrain
     # spec gets Compatibility and MailAndJobs. An untagged example that wrote
     # through the application is cleaned up after as well, and the first one
     # of a run is named on stderr: its rows were out of rspec-rails'
-    # transaction.
+    # transaction. On a database shared with Rails that transaction is
+    # committed when the application first writes, and the example goes on as
+    # a tagged one (Isolation.leave_rails_transaction says why).
     module RSpec
       # Included into tagged groups (and the example of a tagged example).
       #
@@ -110,7 +112,7 @@ module Cybertrain
         # After every example, once rspec-rails has rolled its transaction
         # back. A tagged one has been cleaned up by then.
         def after_example(example)
-          clean_up_untagged(example) if InProcess::Isolation.wrote?
+          clean_up_untagged(example) if InProcess::Isolation.dirty?
         ensure
           MailAndJobs.clear
           InProcess::Isolation.reset if InProcess.booted?
@@ -130,6 +132,7 @@ module Cybertrain
           config.include Routes.helpers, cybertrain: true
           ControllerExampleGroup.install
           InProcess.boot_on_demand!
+          InProcess::Isolation.commits = true
           config.before(:suite) { Compatibility.install_for_gems }
           config.define_derived_metadata do |metadata|
             metadata[:cybertrain] = true if !metadata.key?(:cybertrain) && RSpec.moved?(metadata[:described_class])
@@ -148,7 +151,7 @@ module Cybertrain
         def clean_up_untagged(example)
           return if TestHelper.cleanup.nil?
 
-          unless @warned
+          if InProcess::Isolation.wrote? && !@warned
             @warned = true
             warn "[cybertrain] #{example.location} wrote through the cybertrain application without the tag " \
                  "`cybertrain: true`: its rows are outside rspec-rails' transaction, and were deleted after it with " \

@@ -174,7 +174,11 @@ module Cybertrain
         # Runs the block with the application booted, but for what booting
         # itself asks.
         def connected
-          boot! if @app.nil? && !@booting
+          if @app.nil? && !@booting
+            # Booting may make tables.
+            Isolation.leave_rails_transaction
+            boot!
+          end
           yield
         end
 
