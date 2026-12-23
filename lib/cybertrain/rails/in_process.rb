@@ -112,20 +112,13 @@ module Cybertrain
         # config.database shares it, else on cybertrain's own, made afresh.
         # Returns it.
         def boot!
-          LOCK.synchronize do
-            return @app if @app
+          return @app if @app
 
-            load!
-            @booting = true
-            remember_failure do
-              Rails.config.test_clock = true
-              app = with_test_database { boot_application(Rails.config.database? ? :shared : :own) }
-              Isolation.start
-              @app = app
-            ensure
-              @booting = false
-            end
-          end
+          load!
+          share_file
+          # The gate first, as a request has it: the thread that has it may
+          # want the lock.
+          Gate.enter(:cybertrain, "the start of the cybertrain application") { boot_once }
         end
 
         # From here on a query of the application's boots it too: an example
@@ -142,10 +135,13 @@ module Cybertrain
         def call(method, path, headers, body, remote_addr)
           raise BadGateway, "cybertrain is out of reach (server_unreachable)" if @unreachable
 
+          Isolation.commit_rails_test
           app = boot!
           Isolation.check_thread!("#{method} #{path}")
           request = Cybertrain::Request.new(method, path, headers, body, remote_addr)
-          Exchange.new(app, request).run { |error| block_given? ? yield(error) : raise(error) }
+          Gate.enter(:cybertrain, "#{method} #{path}") do
+            Exchange.new(app, request).run { |error| block_given? ? yield(error) : raise(error) }
+          end
         end
 
         # Before a test that goes through cybertrain: boots the application,
@@ -242,6 +238,34 @@ module Cybertrain
         private
 
         def loader = Cybertrain::Preview::Embedded
+
+        def boot_once
+          LOCK.synchronize do
+            return @app if @app
+
+            @booting = true
+            remember_failure do
+              Rails.config.test_clock = true
+              app = with_test_database { boot_application(Rails.config.database? ? :shared : :own) }
+              Gate.keep_log
+              Isolation.start
+              @app = app
+            ensure
+              @booting = false
+            end
+          end
+        end
+
+        # Before the application opens a SQLite file that Rails has open too.
+        def share_file
+          LOCK.synchronize do
+            remember_failure do
+              config = Rails.config
+              path = config.database_env.merge(config.connected_database_env)["CYBERTRAIN_DATABASE"]
+              Gate.install(path) if path && File.file?(path)
+            end
+          end
+        end
 
         # The framework's directory is its repository, with more in it.
         def framework_code
@@ -390,4 +414,5 @@ require "cybertrain/rails/in_process/exchange"
 require "cybertrain/rails/in_process/declarations"
 require "cybertrain/rails/in_process/clock"
 require "cybertrain/rails/in_process/isolation"
+require "cybertrain/rails/in_process/gate"
 require "cybertrain/rails/in_process/rails_routes"

@@ -1,4 +1,6 @@
 require "fileutils"
+require "json"
+require "open3"
 require "tmpdir"
 
 module CybertrainRailsTest
@@ -83,5 +85,46 @@ module CybertrainRailsTest
       File.write(file, source.sub(line) { |found| found + text })
     end
     private_class_method :add
+
+    # For the test classes that run the application in a child process.
+    module Child
+      # Boots Rails in a child and runs script there, with `get` and `out`.
+      # Returns what it put in `out` and the child's stdout and stderr.
+      def boot(script = "", app: self.class.app, **env)
+        program = <<~RUBY
+          # encoding: utf-8
+          require "json"
+          out = {}
+          begin
+            require "./config/application"
+            Rails.application.initialize!
+            require "action_dispatch/testing/integration"
+            def session = (@session ||= ActionDispatch::Integration::Session.new(Rails.application))
+            def get(...) = session.get(...).then { session.response }
+            def post(...) = session.post(...).then { session.response }
+            #{script}
+          rescue Cybertrain::Rails::Error => e
+            out["error"] = e.message
+          end
+          File.write(ENV.fetch("OUT"), JSON.generate(out))
+        RUBY
+        Dir.mktmpdir do |dir|
+          result = File.join(dir, "out.json")
+          variables = { "RAILS_ENV" => "test", "OUT" => result, "CYBERTRAIN_SPEC" => nil, "CYBERTRAIN_ROUTES" => nil,
+                        "CYBERTRAIN_ENV" => nil, "DATABASE_URL" => nil }.merge(env)
+          printed, status = Open3.capture2e(variables, RbConfig.ruby, "-I", File.expand_path("../lib", __dir__), "-e", program, chdir: app)
+          assert status.success?, printed
+          return [JSON.parse(File.read(result, encoding: "UTF-8")), printed]
+        end
+      end
+
+      def fresh_app
+        Dir.mktmpdir do |dir|
+          copy = File.join(File.realpath(dir), "app")
+          FileUtils.cp_r(self.class.app, copy)
+          yield copy
+        end
+      end
+    end
   end
 end

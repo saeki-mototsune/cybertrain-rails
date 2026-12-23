@@ -31,3 +31,14 @@ require "rails_helper"
     end
   end
 end
+
+# A request that only reads: its connection sees the example's rows too.
+RSpec.describe "An untagged request on the shared database", type: :request do
+  2.times do |n|
+    it "answers with the example's rows, #{n}" do
+      Legacy.create!(title: "Row #{n}", body: "a body long enough")
+      get "/articles.json"
+      expect(JSON.parse(response.body).map { |article| article["title"] }).to eq ["Row #{n}"]
+    end
+  end
+end

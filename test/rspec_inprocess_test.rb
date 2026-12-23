@@ -125,7 +125,7 @@ class RSpecInProcessTest < Minitest::Test
                  out.scan(/\[cybertrain\] \S+ wrote through the cybertrain application/)
     assert_equal 0, own_count("articles")
     shared do |env|
-      out = assert_specs(32, "untagged", env: env)
+      out = assert_specs(34, "untagged", env: env)
       assert_equal 1, out.scan("wrote through").size, out
       assert_equal 0, count(env["DB_PATH"], "articles")
     end

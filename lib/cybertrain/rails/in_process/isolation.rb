@@ -104,17 +104,12 @@ module Cybertrain
           # Or a transaction of Rails' was committed for it.
           def dirty? = @wrote || @committed
 
-          # Before cybertrain writes to the database it shares with Rails: the
-          # transaction rspec-rails opened for an untagged example is
-          # committed, so that both see each other's rows, and the example's
-          # are deleted after it.
-          #
-          # Any other open transaction of Active Record's is an error on
-          # SQLite. This process has two copies of the library, the sqlite3
-          # gem's and the one the framework links, and SQLite's locks do not
-          # hold between two copies in one process: both would write, and the
-          # file would be corrupt.
-          def leave_rails_transaction
+          # Before cybertrain answers a request on the database it shares with
+          # Rails, or writes to it: the transaction rspec-rails opened for an
+          # untagged example is committed, so that both see each other's rows,
+          # and the example's are deleted after it. With a block, an open
+          # transaction that is not that one is given to it.
+          def commit_rails_test
             return if in_transaction? || !Rails.config.database?
 
             ::ActiveRecord::Base.connection_pool.with_connection do |connection|
@@ -123,12 +118,23 @@ module Cybertrain
               if connection.open_transactions == 1 && !connection.current_transaction.joinable? && @commits && TestHelper.cleanup
                 @committed = true
                 connection.commit_transaction
-              elsif sqlite?
-                raise Error, "the cybertrain application writes while Active Record has a transaction open on the same " \
-                             "SQLite database, where the two connections cannot write at once: end the transaction " \
-                             "first, or, when it is the test's own, tag the example `cybertrain: true` (Minitest: " \
-                             "include Cybertrain::Rails::TestHelper)"
+              elsif block_given?
+                yield
               end
+            end
+          end
+
+          # Before cybertrain writes. Any other open transaction of Active
+          # Record's is an error on SQLite: both would write to one file, and
+          # neither library would know (Gate).
+          def leave_rails_transaction
+            commit_rails_test do
+              next unless sqlite?
+
+              raise Error, "the cybertrain application writes while Active Record has a transaction open on the same " \
+                           "SQLite database, where the two connections cannot write at once: end the transaction " \
+                           "first, or, when it is the test's own, tag the example `cybertrain: true` (Minitest: " \
+                           "include Cybertrain::Rails::TestHelper)"
             end
           end
 
