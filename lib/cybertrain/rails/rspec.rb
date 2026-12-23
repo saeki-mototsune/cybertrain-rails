@@ -31,6 +31,17 @@ module Cybertrain
     # With the routes switched off (CYBERTRAIN_ROUTES=off) the tag changes
     # nothing: the same specs then run against the Rails routes drawn after
     # the cybertrain ones, in transactions.
+    #
+    # With config.cybertrain.spec_mode = :inprocess the application's own
+    # classes are there to be described (`RSpec.describe Article, type:
+    # :model`), and a group described by one of them (a model, controller,
+    # mailer, job or any other class or module of app/ctrain) is tagged by
+    # itself (`cybertrain: false` keeps it from that). A
+    # controller's type: :controller specs get ControllerExampleGroup; every
+    # spec gets Compatibility and MailAndJobs. An untagged example that wrote
+    # through the application is cleaned up after as well, and the first one
+    # of a run is named on stderr: its rows were out of rspec-rails'
+    # transaction.
     module RSpec
       # Included into tagged groups (and the example of a tagged example).
       #
@@ -48,25 +59,122 @@ module Cybertrain
         extend ActiveSupport::Concern
 
         included do
-          if Cybertrain::Rails.config.routes_enabled? && respond_to?(:use_transactional_tests=) && !singleton_class?
+          if Cybertrain::Rails.config.routes_enabled? && !RSpec.rails_transaction? && respond_to?(:use_transactional_tests=) && !singleton_class?
             self.use_transactional_tests = false
           end
         end
 
         def run_in_transaction?
-          return false if Cybertrain::Rails.config.routes_enabled?
+          return false if Cybertrain::Rails.config.routes_enabled? && !RSpec.rails_transaction?
 
           defined?(super) ? super : false
         end
       end
 
-      def self.install(config = ::RSpec.configuration)
-        config.include ExampleGroup, cybertrain: true
-        config.before(:each, cybertrain: true) { Cybertrain::Rails::TestHelper.start_server }
-        # Last of the after hooks, once Capybara and the example's own hooks
-        # are done with the database.
-        config.append_after(:each, cybertrain: true) { Cybertrain::Rails::TestHelper.after_test }
+      # rspec/rails, then this file, in rails_helper: the application is
+      # loaded by then.
+      class << self
+        def install(config = ::RSpec.configuration)
+          config.include ExampleGroup, cybertrain: true
+          install_in_process(config) if in_process?
+          config.before(:each, cybertrain: true) { Cybertrain::Rails::TestHelper.start_server }
+          # Last of the after hooks, once Capybara and the example's own hooks
+          # are done with the database.
+          config.append_after(:each, cybertrain: true) { Cybertrain::Rails::TestHelper.after_test }
+        end
+
+        # Whether a group is of a controller of the application.
+        def cybertrain_controller?(group)
+          described = group.described_class
+          in_process? && described.is_a?(Class) && described < Cybertrain::Controller
+        end
+
+        # Whether a class or module is the application's own.
+        def moved?(described)
+          file = described.is_a?(Module) && described.name && Object.const_source_location(described.name)&.first
+          file ? Cybertrain::Preview::Embedded.application_file?(file) : false
+        end
+
+        def not_supported(what, hint = nil)
+          raise NotSupported, "#{what} is not supported for cybertrain code in this process " \
+                              "(config.cybertrain.spec_mode = :inprocess)#{": #{hint}" if hint}"
+        end
+
+        # Whether Rails keeps the transactions of its own database in a
+        # tagged example: when the cybertrain application's code has a
+        # transaction of its own, on another database.
+        def rails_transaction?
+          InProcess.enabled? && TestHelper.cleanup == :transaction && !Cybertrain::Rails.config.database?
+        end
+
+        # After every example, once rspec-rails has rolled its transaction
+        # back. A tagged one has been cleaned up by then.
+        def after_example(example)
+          clean_up_untagged(example) if InProcess::Isolation.wrote?
+        ensure
+          MailAndJobs.clear
+          InProcess::Isolation.reset if InProcess.booted?
+        end
+
+        private
+
+        def in_process? = InProcess.enabled? && InProcess.loaded?
+
+        def install_in_process(config)
+          %w[routes compatibility mail_and_jobs controller_example_group].each do |file|
+            require "cybertrain/rails/rspec/#{file}"
+          end
+          Compatibility.install
+          MailAndJobs.install
+          config.include MailAndJobs::Matchers
+          config.include Routes.helpers, cybertrain: true
+          ControllerExampleGroup.install
+          InProcess.boot_on_demand!
+          config.before(:suite) { Compatibility.install_for_gems }
+          config.define_derived_metadata do |metadata|
+            metadata[:cybertrain] = true if !metadata.key?(:cybertrain) && RSpec.moved?(metadata[:described_class])
+          end
+          # Before the application's own hooks, whose rows belong to the
+          # example (TestHelper.cleanup = :transaction).
+          config.prepend_before(:each, cybertrain: true) { InProcess.before_test }
+          config.around do |example|
+            example.run
+          ensure
+            travel_back if is_a?(::ActiveSupport::Testing::TimeHelpers)
+            RSpec.after_example(example)
+          end
+        end
+
+        def clean_up_untagged(example)
+          return if TestHelper.cleanup.nil?
+
+          unless @warned
+            @warned = true
+            warn "[cybertrain] #{example.location} wrote through the cybertrain application without the tag " \
+                 "`cybertrain: true`: its rows are outside rspec-rails' transaction, and were deleted after it with " \
+                 "every other row. Tag such specs (only the first is named)"
+          end
+          if Cybertrain::Rails.config.database?
+            TestHelper.clean_database!
+            forget_loaded_fixtures
+          end
+          InProcess.after_test
+        end
+
+        # A transactional group loads its fixtures once: the next example
+        # must load the deleted rows again.
+        def forget_loaded_fixtures
+          return unless defined?(::ActiveRecord::TestFixtures)
+
+          loaded = :@@already_loaded_fixtures
+          return unless ::ActiveRecord::TestFixtures.class_variable_defined?(loaded)
+
+          ::ActiveRecord::TestFixtures.class_variable_get(loaded)&.clear
+        end
       end
+
+      # Something rspec-rails offers that cybertrain code cannot have.
+      class NotSupported < Cybertrain::Rails::Error; end
     end
   end
 end

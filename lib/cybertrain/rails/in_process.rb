@@ -40,11 +40,19 @@ module Cybertrain
 
       @loaded = false
       @app = nil
+      @booting = false
       @failed = nil
       @leftovers = nil
       @worker = nil
       @packages = nil
       @unreachable = false
+
+      # Prepended to Cybertrain::DB's singleton class (boot_on_demand!).
+      module OnDemand
+        def with(...) = InProcess.connected { super }
+        def with_reading(...) = InProcess.connected { super }
+        def transaction(...) = InProcess.connected { super }
+      end
 
       class << self
         # The number of this process among Rails' parallel test workers.
@@ -91,6 +99,8 @@ module Cybertrain
               refresh_generated_files(config)
               load_application(config)
               @leftovers&.attach_directories!
+              Isolation.load_helpers
+              Cybertrain::Clock.singleton_class.prepend(FollowedClock)
               ::ActionDispatch::Request.prepend(RailsRoutes)
               @loaded = true
             end
@@ -106,11 +116,23 @@ module Cybertrain
             return @app if @app
 
             load!
+            @booting = true
             remember_failure do
               Rails.config.test_clock = true
-              with_test_database { @app = boot_application(Rails.config.database? ? :shared : :own) }
+              app = with_test_database { boot_application(Rails.config.database? ? :shared : :own) }
+              Isolation.start
+              @app = app
+            ensure
+              @booting = false
             end
           end
+        end
+
+        # From here on a query of the application's boots it too: an example
+        # that never said it uses the application (rspec.rb cleans up after
+        # it).
+        def boot_on_demand!
+          Cybertrain::DB.singleton_class.prepend(OnDemand)
         end
 
         # Runs a request: [status, {lowercase name => [values]}, [body]], as
@@ -121,19 +143,46 @@ module Cybertrain
           raise BadGateway, "cybertrain is out of reach (server_unreachable)" if @unreachable
 
           app = boot!
+          Isolation.check_thread!("#{method} #{path}")
           request = Cybertrain::Request.new(method, path, headers, body, remote_addr)
           Exchange.new(app, request).run { |error| block_given? ? yield(error) : raise(error) }
         end
 
-        # After a test that went through cybertrain
-        # (TestHelper.after_test, which has cleaned Rails' database, the
-        # shared one included): cybertrain's own database, with the same
-        # settings.
-        def after_test
-          return if @app.nil? || Rails.config.database? || TestHelper.cleanup != :deletion
-
-          loader.clean_database!(keep: TestHelper.keep_tables)
+        # Before a test that goes through cybertrain: boots the application,
+        # and opens the transaction of TestHelper.cleanup = :transaction.
+        def before_test
+          boot!
+          Isolation.before_test
         end
+
+        # After a test that went through cybertrain (TestHelper.after_test,
+        # which has cleaned Rails' database, the shared one included):
+        # cybertrain's own database, with the same settings, and the rest
+        # of its state (Isolation).
+        def after_test
+          Isolation.after_test unless @app.nil?
+        end
+
+        # Whether a frame of the stack (Thread::Backtrace::Location) is in the
+        # application's code or the framework's: what the compiled program
+        # will run too, unlike a spec's.
+        def moved_code?(frame)
+          file = (frame&.absolute_path || frame&.path).to_s
+          loader.application_file?(file) || framework_code.any? { |dir| file.start_with?(dir) }
+        end
+
+        # Runs the block with the application booted, but for what booting
+        # itself asks.
+        def connected
+          boot! if @app.nil? && !@booting
+          yield
+        end
+
+        # Whether the application's classes are there.
+        def loaded? = @loaded
+
+        # Whether it is booted, on the test database.
+        def booted? = !@app.nil?
 
         # Runs the block with every request failing as if no server
         # listened (TestHelper.server_unreachable).
@@ -189,6 +238,13 @@ module Cybertrain
         private
 
         def loader = Cybertrain::Preview::Embedded
+
+        # The framework's directory is its repository, with more in it.
+        def framework_code
+          @framework_code ||= @packages.map { |dir| File.realpath(dir) }.flat_map do |dir|
+            File.file?("#{dir}/cybertrain.rb") ? ["#{dir}/cybertrain.rb", "#{dir}/cybertrain/"] : ["#{dir}/"]
+          end
+        end
 
         # The constants that stay Rails', by name.
         def renamed
@@ -264,7 +320,9 @@ module Cybertrain
           root = config.root_path.to_s
           env = config.server_env.merge("CYBERTRAIN_TEST_CLOCK" => "1")
           adapter = Database.application_kind(root, config.app_name) || :sqlite
-          loader.load(root: root, packages: @packages, env: env, rename: Array(config.spec_keep_rails), adapter: adapter)
+          Declarations.record do
+            loader.load(root: root, packages: @packages, env: env, rename: Array(config.spec_keep_rails), adapter: adapter)
+          end
           export(config)
         rescue LoadError => e
           raise Error, "#{e.message}: the cybertrain application's files are loaded with this bundle. " \
@@ -325,4 +383,7 @@ end
 
 require "cybertrain/rails/in_process/leftovers"
 require "cybertrain/rails/in_process/exchange"
+require "cybertrain/rails/in_process/declarations"
+require "cybertrain/rails/in_process/clock"
+require "cybertrain/rails/in_process/isolation"
 require "cybertrain/rails/in_process/rails_routes"

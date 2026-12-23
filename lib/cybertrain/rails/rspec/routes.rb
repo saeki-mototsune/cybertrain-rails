@@ -1,0 +1,123 @@
+module Cybertrain
+  module Rails
+    module RSpec
+      # The cybertrain application's route table as specs need it: the path
+      # of a controller's action, and the path helpers.
+      module Routes
+        # name: "" for a route without one; format: whether the path takes an
+        # extension (/articles.json).
+        Entry = Struct.new(:verb, :pattern, :name, :format, :controller, :action) do
+          def segments = pattern.split("/").reject(&:empty?)
+          def keys = segments.filter_map { |part| part[1..] if part.start_with?(":", "*") }
+
+          def path(params)
+            parts = segments.map do |part|
+              next part unless part.start_with?(":", "*")
+
+              value = params.fetch(part[1..])
+              value = value.respond_to?(:to_param) ? value.to_param.to_s : value.to_s
+              pieces = part.start_with?("*") ? value.split("/") : [value]
+              pieces.map { |piece| ERB::Util.url_encode(piece) }.join("/")
+            end
+            "/#{parts.join("/")}"
+          end
+        end
+
+        # A line of gen/routes.rb, which has the controller and the action of
+        # each route; the router itself only has a block for them.
+        LINE = /router\.add_action\("(?<verb>[A-Z]+)",\s*"(?<pattern>[^"]*)",\s*"(?<name>[^"]*)"(?<bare>,\s*false)?\)\s*
+                \{\s*\|ctx\|\s*(?<controller>[\w:]+)\.new\(ctx\)\.process\(:"?(?<action>[\w!?]+)"?\)/x
+
+        class << self
+          def all
+            @all ||= File.read(File.join(Rails.config.root_path.to_s, "gen/routes.rb"), encoding: "UTF-8")
+                         .each_line.filter_map { |line| entry(LINE.match(line)) }
+          end
+
+          # The route a spec's `get :show, params: { id: 1 }` takes: of those
+          # to the action whose path the params can fill, the one that uses
+          # the most of them, else the first.
+          def find(controller, action, verb, params)
+            name = controller.is_a?(String) ? controller : controller_name(controller)
+            verb = "GET" if verb == "HEAD"
+            to_action = all.select { |route| route.controller == name && route.action == action.to_s }
+            usable = to_action.select { |route| route.verb == verb && (route.keys - params.keys).empty? }
+            usable.max_by.with_index { |route, index| [route.keys.size, -index] } ||
+              raise(::ActionController::UrlGenerationError, missing(name, action, verb, params, to_action))
+          end
+
+          # name_path and name_url of each named route, as the application
+          # has them. A route Rails answers itself has its own helper of the
+          # same name first (through super, which reaches the integration
+          # session's too); one that only leads to cybertrain has not.
+          def helpers
+            @helpers ||= Module.new.tap do |mod|
+              all.reject { |route| route.name.empty? }.uniq(&:name).each { |route| define_helpers(mod, route) }
+            end
+          end
+
+          # Whether Rails has a route of this name that is not a `cybertrain`
+          # one.
+          def rails?(name)
+            routes = ::Rails.application.routes
+            routes.routes # draws them, if nothing has yet
+            route = routes.named_routes[name]
+            app = route&.app
+            # Behind the route's constraints; an endpoint's own app is itself.
+            app = app.app while app.respond_to?(:app) && !app.app.equal?(app)
+            !route.nil? && !app.is_a?(Proxy)
+          end
+
+          # The class's name in the application's source, where Rails' own
+          # ApplicationController is not in the way.
+          def controller_name(controller)
+            originals = Cybertrain::Preview::Embedded.renamed.invert
+            controller.name.split("::").map { |part| (originals[part.to_sym] || part).to_s }.join("::")
+          end
+
+          private
+
+          def entry(match)
+            match && Entry.new(match[:verb], match[:pattern], match[:name], match[:bare].nil?, match[:controller],
+                               match[:action])
+          end
+
+          def missing(name, action, verb, params, routes)
+            text = "no route of the cybertrain application (app/ctrain/config/routes.rb) leads #{verb} to " \
+                   "#{name}##{action} with params #{params.inspect}"
+            return text if routes.empty?
+
+            "#{text}; it has #{routes.map { |route| "#{route.verb} #{route.pattern}" }.join(", ")}"
+          end
+
+          def define_helpers(mod, route)
+            %w[path url].each do |kind|
+              helper = :"#{route.name}_#{kind}"
+              generated = ::Gen::UrlHelpers.instance_method(helper)
+              mod.define_method(helper) do |*args, **options|
+                if Routes.rails?(route.name)
+                  next super(*args, **options) if defined?(super)
+
+                  next ::Rails.application.routes.url_helpers.public_send(helper, *args, **options)
+                end
+
+                # article_path(id: 1), as Rails takes it too.
+                given = options.transform_keys(&:to_s)
+                keys = route.keys.drop(args.size)
+                args += keys.map { |key| given.delete(key) } if (keys - given.keys).empty?
+                generated.bind_call(UrlHost.instance, *args, given)
+              end
+            end
+          end
+        end
+
+        # What the generated helpers are called on.
+        class UrlHost
+          def self.instance
+            @instance ||= new.extend(::Gen::UrlHelpers)
+          end
+        end
+      end
+    end
+  end
+end

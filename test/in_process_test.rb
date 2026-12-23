@@ -1,4 +1,5 @@
 require_relative "test_helper"
+require_relative "in_process_app"
 require "fileutils"
 require "open3"
 require "sqlite3"
@@ -103,42 +104,10 @@ end
 
 class InProcessTest < Minitest::Test
   LIB = File.expand_path("../lib", __dir__)
-  FIXTURES = File.expand_path("fixtures/in_process", __dir__)
-  FRAMEWORK = ENV.fetch("CYBERTRAIN_LOAD_PATH", "").split(File::PATH_SEPARATOR)
-                 .find { |dir| File.file?(File.join(dir, "cybertrain/preview/embedded.rb")) }
-  ACTIONS = %w[echo crumbs away nothing cached binary streamed events boom missing].freeze
-
-  # The two applications, made once: what a test changes, it changes in a
-  # copy (fresh_app).
-  def self.app
-    @app ||= begin
-      dir = Dir.mktmpdir("cybertrain-rails-in-process")
-      Minitest.after_run { FileUtils.rm_rf(dir) }
-      build(File.join(File.realpath(dir), "app"))
-    end
-  end
-
-  def self.build(dir)
-    FileUtils.cp_r(File.join(FIXTURES, "rails"), dir)
-    root = File.join(dir, "app/ctrain")
-    FileUtils.cp_r(File.join(FRAMEWORK, "examples/blog"), root)
-    FileUtils.cp_r(File.join(FIXTURES, "ctrain/."), root)
-    routes = File.join(root, "config/routes.rb")
-    lines = ACTIONS.product(%w[get post delete]).map do |name, verb|
-      "  #{verb} \"/exchange/#{name}\", to: \"exchange##{name}\"\n"
-    end
-    lines << "  get \"/items\", to: \"items#index\"\n"
-    lines << "  get \"/plain/echo\", to: \"exchange#crumbs\"\n"
-    File.write(routes, File.read(routes).sub("Cybertrain::Routes.draw do\n") { |line| line + lines.join })
-    FileUtils.mkdir_p(File.join(dir, "storage"))
-    dir
-  end
+  def self.app = CybertrainRailsTest::InProcessApp.app
 
   def setup
-    return if FRAMEWORK
-
-    skip "needs the cybertrain framework: set CYBERTRAIN_LOAD_PATH to its directory and those of its " \
-         "spinel-* packages (see the top of #{__FILE__})"
+    skip CybertrainRailsTest::InProcessApp::MISSING unless CybertrainRailsTest::InProcessApp::FRAMEWORK
   end
 
   # Boots Rails in a child and runs script there, with `get` and `out`.

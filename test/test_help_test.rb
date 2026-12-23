@@ -228,6 +228,13 @@ class TestHelpCleanupTest < Minitest::Test
     assert_raises(ArgumentError) { Helper.cleanup = :truncation }
   end
 
+  # The server has a connection of its own: nothing to roll back.
+  def test_cleanup_transaction_deletes_with_the_server
+    Helper.cleanup = :transaction
+    Helper.after_test
+    assert_equal 0, counts["authors"]
+  end
+
   # The comparison run against the Rails controllers: nothing to clean up
   # after (the tests keep their transactions), no server to start.
   def test_routes_off_neither_clean_nor_start

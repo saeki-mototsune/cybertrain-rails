@@ -14,6 +14,13 @@ gem "puma"
 # its system spec needs Capybara, on the rack_test driver).
 gem "rspec-rails"
 gem "capybara"
+# What an application's specs use beside it, with specs run in process
+# (test/rspec_inprocess_test.rb). None is loaded by the gem.
+gem "actionmailer"
+gem "activejob"
+gem "factory_bot"
+gem "rails-controller-testing", require: false
+gem "shoulda-matchers"
 # What the cybertrain framework requires of Ruby's bundled gems, as a Rails
 # application with Action Mailer has it (test/in_process_test.rb).
 gem "net-smtp"
