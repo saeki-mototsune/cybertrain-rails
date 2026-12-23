@@ -9,10 +9,11 @@ permissions:
   contents: read
 
 env:
-  # The framework the tests run on: a ref of saeki-mototsune/CyberTrain, named
-  # here only. It moves to main once the framework's pull request from this
-  # branch is merged.
-  CYBERTRAIN_REF: claude/project-thread-6qjmh2
+  # The framework the tests run on: a commit of saeki-mototsune/CyberTrain, in
+  # full and named here only, so that this repository's result does not change
+  # with a push there. This one is of the pull request that adds the
+  # in-process mode; move it to a commit of main once that is merged.
+  CYBERTRAIN_REF: 2d3ca1cafd3c6fd00d44f6e64fad0f1e1c27cb25
 
 # A new push to a pull request cancels the run still going for its previous
 # commit. A push to main is in a group of its own (its run id), so it is
@@ -24,6 +25,7 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -44,6 +46,7 @@ jobs:
   # cybertrain code that replaced it, loaded into the rspec process.
   migrated-app:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: examples/migrated
@@ -66,12 +69,38 @@ jobs:
       - name: The specs fail when app/ctrain is broken
         run: bundle exec bin/mutations
 
-  # The request and system specs once more, through the compiled server.
+  # Whether a pull request changes documentation alone. In a job, not in
+  # `paths-ignore`, which would leave a required check waiting for ever.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      documentation-only: ${{ steps.diff.outputs.documentation-only }}
+    steps:
+      # The merge commit GitHub makes for the pull request, and its parents.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: diff
+        if: github.event_name == 'pull_request'
+        run: |
+          files="$(git diff --name-only --no-renames HEAD^1 HEAD)"
+          echo "$files"
+          if [ -n "$files" ] && ! grep -qvE '^(docs/.*|[^/]*\.md|LICENSE)$' <<< "$files"; then
+            echo "documentation-only=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  # The request and system specs once more, through the compiled server. Not
+  # for documentation alone: the job is then shown as skipped, which a required
+  # check accepts. It runs when `changes` failed, too, so that only a known
+  # answer skips it.
   # Spinel comes from the fork's image or this repository's cache in seconds,
   # and is built (minutes) when neither has it; compiling the application took
   # about 4 minutes on 4 cores.
   migrated-app-server:
     runs-on: ubuntu-latest
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.documentation-only != 'true' }}
     timeout-minutes: 45
     defaults:
       run:

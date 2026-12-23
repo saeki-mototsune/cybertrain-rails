@@ -7,7 +7,7 @@ description: Check out CyberTrain and set CYBERTRAIN_LOAD_PATH.
 
 inputs:
   ref:
-    description: The branch, tag or commit of saeki-mototsune/CyberTrain.
+    description: The commit (or tag, or branch) of saeki-mototsune/CyberTrain.
     required: true
 
 runs:
