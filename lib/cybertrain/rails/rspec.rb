@@ -84,7 +84,10 @@ module Cybertrain
         def install(config = ::RSpec.configuration)
           config.include ExampleGroup, cybertrain: true
           install_in_process(config) if in_process?
-          config.before(:each, cybertrain: true) { Cybertrain::Rails::TestHelper.start_server }
+          config.before(:each, cybertrain: true) do
+            Cybertrain::Rails::TestHelper.start_server
+            Cybertrain::Rails::TestHelper.read_afresh
+          end
           # Last of the after hooks, once Capybara and the example's own hooks
           # are done with the database.
           config.append_after(:each, cybertrain: true) do

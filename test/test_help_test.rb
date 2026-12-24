@@ -248,6 +248,32 @@ class TestHelpCleanupTest < Minitest::Test
     assert_nil Cybertrain::Rails.supervisor.pid
   end
 
+  # Rails runs each test in its executor (executor_around_test_case), which
+  # turns Active Record's query cache on; the server's writes do not clear it.
+  def test_an_including_test_case_reads_what_the_server_wrote
+    database = File.join(@dir, "test.sqlite3")
+    counts = []
+    klass = Class.new(ActiveSupport::TestCase) do
+      define_method(:test_counts_twice) do
+        count = -> { ActiveRecord::Base.connection_pool.lease_connection.select_value("SELECT COUNT(*) FROM authors") }
+        counts << count.call
+        server = SQLite3::Database.new(database)
+        server.execute("INSERT INTO authors (name) VALUES ('b')")
+        server.close
+        counts << count.call
+        pass
+      end
+    end
+    klass.include(Helper)
+    Helper.instance_variable_set(:@started, true)
+    ActiveRecord::Base.connection_pool.enable_query_cache!
+    result = klass.new("test_counts_twice").run
+    assert_predicate result, :passed?, result.failures.map(&:message).join("\n")
+    assert_equal [1, 2], counts
+  ensure
+    Minitest::Runnable.runnables.delete(klass)
+  end
+
   # A Minitest class that includes the module: no transactions, and every
   # row the test left deleted in its teardown.
   def test_an_including_test_case_cleans_up_after_each_test

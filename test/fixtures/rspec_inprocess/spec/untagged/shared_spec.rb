@@ -25,6 +25,13 @@ require "rails_helper"
       expect { Article.transaction { Note.create!(text: "x") } }.to raise_error(error, /inside a transaction of the cybertrain/)
     end
 
+    # rspec-rails 8.1.1 runs an example in Rails' executor, which turns
+    # Active Record's query cache on.
+    it "counts again after the other's write" do
+      Note.connection_pool.enable_query_cache!
+      expect { Article.create!(title: "One", body: "a body long enough") }.to change(Legacy, :count).by(1)
+    end
+
     it "leaves the file whole" do
       expect(Note.connection.select_value("PRAGMA integrity_check")).to eq "ok"
       expect([Note.count, Article.count]).to eq [0, 0]

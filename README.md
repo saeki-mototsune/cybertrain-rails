@@ -616,7 +616,9 @@ cybertrain is another process with its own connection, so it sees only
 committed rows: including the module turns off transactional tests for
 that class. Fixtures are then loaded and committed before each test, and
 after it every row of every table is deleted (`clean_database!`, below),
-so what one test created does not reach the next.
+so what one test created does not reach the next. Active Record's query
+cache is off in these tests, so a count after a request sees what
+cybertrain wrote.
 
 cybertrain's test server leaves forgery protection off unless
 `config/app.rb` assigns `csrf`, as Rails' test environment does, so a
