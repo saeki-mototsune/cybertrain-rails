@@ -11,9 +11,8 @@ permissions:
 env:
   # The framework the tests run on: a commit of saeki-mototsune/CyberTrain, in
   # full and named here only, so that this repository's result does not change
-  # with a push there. This one is of the pull request that adds the
-  # in-process mode; move it to a commit of main once that is merged.
-  CYBERTRAIN_REF: 2d3ca1cafd3c6fd00d44f6e64fad0f1e1c27cb25
+  # with a push there. Take a commit of its main.
+  CYBERTRAIN_REF: f5db500d15d1e7dd993ec2f3dcea72bfea82aaf0
 
 # A new push to a pull request cancels the run still going for its previous
 # commit. A push to main is in a group of its own (its run id), so it is
