@@ -1,0 +1,11 @@
+# Written by `cybertrain` from the rest. An application commits gen/; here it
+# would follow each change of the framework.
+/gen/
+/build/
+/dist/
+/public/assets/
+/storage/*
+!/storage/.keep
+/tmp/*
+!/tmp/.keep
+/log/

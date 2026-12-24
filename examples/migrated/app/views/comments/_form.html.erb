@@ -1,0 +1,17 @@
+<%= form_with(model: [ article, comment ]) do |form| %>
+  <% comment.errors.full_messages.each do |message| %>
+    <p style="color: red"><%= message %></p>
+  <% end %>
+
+  <div>
+    <%= form.label :author %>
+    <%= form.text_field :author %>
+  </div>
+
+  <div>
+    <%= form.label :body, "Comment" %>
+    <%= form.textarea :body %>
+  </div>
+
+  <%= form.submit "Add comment" %>
+<% end %>

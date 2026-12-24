@@ -1,0 +1,8 @@
+[package]
+name = "ctrain"
+version = "0.1.0"
+
+[dependencies]
+# The framework's checkout: `git clone` it (or link one) at vendor/cybertrain of
+# this repository. An application names a release.
+cybertrain = { path = "../../../../vendor/cybertrain" }

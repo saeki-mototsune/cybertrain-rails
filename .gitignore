@@ -5,3 +5,7 @@ test/fixtures/rails_app/tmp/
 test/fixtures/rails_app/log/
 test/fixtures/rails_app/db/
 test/fixtures/rails_app/app/ctrain/tmp/
+# The framework that examples/migrated runs on.
+/vendor/
+# Copies that examples/migrated/bin/mutations makes.
+/examples/mutated-*/

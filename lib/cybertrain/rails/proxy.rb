@@ -30,6 +30,10 @@ module Cybertrain
     # With config.routes_enabled off (CYBERTRAIN_ROUTES=off) every request
     # is passed to the next Rails route at once, the server never asked.
     #
+    # In a test process with config.spec_mode :inprocess the exchange with
+    # the server is a call of the application in this process (InProcess):
+    # the headers sent and the ones added are the same.
+    #
     # The response gets the headers Rails adds to a controller's
     # (config.default_headers, below what the server sent itself). Its body
     # is streamed, so Rack::ETag, which digests only an Array body, adds no
@@ -92,10 +96,20 @@ module Cybertrain
           method: env["REQUEST_METHOD"], path: env["PATH_INFO"].to_s, upstream_path: upstream_path(env),
           host: @config.host, port: @config.port, status: nil
         }
+        in_process = InProcess.enabled?
+        payload[:host] = payload[:port] = nil if in_process
         ActiveSupport::Notifications.instrument("request.cybertrain", payload) do
           response = begin
-            @supervisor&.ensure_running
-            WebSocket.request?(env) ? open_websocket(env) : forward(env, request_class)
+            if in_process
+              call_application(env)
+            else
+              @supervisor&.ensure_running
+              WebSocket.request?(env) ? open_websocket(env) : forward(env, request_class)
+            end
+          rescue InProcess::Error => e
+            # What the specs' set-up or mode must change: never an answer.
+            InProcess.report(e, env)
+            raise
           rescue Error => e
             handled = unreachable_response(env, e, payload)
             next handled if handled
@@ -237,6 +251,50 @@ module Cybertrain
         thread = Thread.new { run_upstream(request, queue) }
         thread.report_on_exception = false
         rack_response(queue, thread)
+      end
+
+      # forward's counterpart in process. The peer is this process, as it is
+      # for the server; the browser's address is in X-Forwarded-For.
+      def call_application(env)
+        path = upstream_path(env)
+        method = env["REQUEST_METHOD"]
+        raise InProcess::Error, InProcess.needs_server("#{method} #{path} opens a WebSocket") if WebSocket.request?(env)
+
+        headers = net_http_headers(method, path).merge(upstream_headers(env))
+        body = whole_input(env)
+        if !body.empty? || (METHODS[method]::REQUEST_HAS_BODY && present?(env["CONTENT_LENGTH"]))
+          headers["content-type"] ||= "application/x-www-form-urlencoded"
+        end
+        headers["content-length"] ||= body.bytesize.to_s unless body.empty?
+        status, sent, body = InProcess.call(method, path, headers, body, "127.0.0.1") do |error|
+          # As a Rails controller's exception.
+          raise error if env.key?("action_dispatch.show_exceptions") && !InProcess.rendered?(env)
+
+          warn "[cybertrain] #{method} #{path} raised, and is answered 500 " \
+               "(config.action_dispatch.show_exceptions is :all):\n#{error.full_message(highlight: false, order: :top)}"
+        end
+        response_headers = rack_headers(sent)
+        add_default_headers(response_headers)
+        # An Array only where Rack::ETag is to digest it, as from the server.
+        [status, response_headers, buffer_for_etag?(status, response_headers) ? body : Chunks.new(body)]
+      end
+
+      # The headers Net::HTTP gives a request that lacks them (Accept,
+      # User-Agent), and forward's Accept-Encoding.
+      def net_http_headers(method, path)
+        METHODS[method].new(path, "accept-encoding" => "identity").to_hash.transform_values { |values| values.join(", ") }
+      end
+
+      # The request's body, whoever has read it before; back at its start
+      # for whoever reads it next.
+      def whole_input(env)
+        input = env["rack.input"]
+        return "".b unless input
+
+        input.rewind if input.respond_to?(:rewind)
+        body = input.read.to_s
+        input.rewind if input.respond_to?(:rewind)
+        body
       end
 
       # A WebSocket handshake: made with the server first, so what it
@@ -382,14 +440,16 @@ module Cybertrain
         response.read_body { |chunk| queue << [:chunk, chunk] }
       end
 
+      # Whatever the method: a DELETE has one when it is a form's
+      # (button_to's `method: :delete`), and its Content-Length goes on, so the
+      # server waits for it. Net::HTTP sends a body it is given with any method.
       def attach_body(request, env)
-        return unless request.request_body_permitted?
-
         input = env["rack.input"]
+        length = env["CONTENT_LENGTH"]
         return unless input
+        return unless request.request_body_permitted? || length.to_i.positive? || env.key?("HTTP_TRANSFER_ENCODING")
 
         input.rewind if input.respond_to?(:rewind)
-        length = env["CONTENT_LENGTH"]
         if present?(length)
           request.body_stream = input
         else
@@ -400,21 +460,19 @@ module Cybertrain
       end
 
       def response_headers(response)
-        headers = {}
-        response.each_capitalized_name do |name|
-          key = name.downcase
-          next if HOP_BY_HOP.include?(key)
-
-          values = response.get_fields(name)
-          headers[key] = if key == "set-cookie" && Proxy.rack3?
-                           values
-                         else
-                           values.join(key == "set-cookie" ? "\n" : ", ")
-                         end
-        end
         # The body is re-chunked by the Rack server; a length the upstream
         # sent still matches, since the bytes are passed through unchanged.
-        headers
+        rack_headers(response.each_capitalized_name.to_h { |name| [name.downcase, response.get_fields(name)] })
+      end
+
+      # {lowercase name => values} as Rack's headers, without the
+      # hop-by-hop ones.
+      def rack_headers(fields)
+        fields.except(*HOP_BY_HOP).to_h do |name, values|
+          next [name, values] if name == "set-cookie" && Proxy.rack3?
+
+          [name, values.join(name == "set-cookie" ? "\n" : ", ")]
+        end
       end
 
       # config.default_headers (Rails' for a controller's response), for
@@ -495,6 +553,16 @@ module Cybertrain
 
       def self.rack3?
         Gem::Version.new(Rack.release) >= Gem::Version.new("3")
+      end
+
+      # A body that is all there, but not an Array: Rack::ETag leaves it, as
+      # it leaves a streamed one.
+      class Chunks
+        def initialize(chunks)
+          @chunks = chunks
+        end
+
+        def each(&block) = @chunks.each(&block)
       end
 
       # The response body: chunks the upstream thread reads, handed to the

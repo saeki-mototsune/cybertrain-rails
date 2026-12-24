@@ -25,10 +25,21 @@ module Cybertrain
     # route of the block) reads a small body whole so Rack::ETag can digest
     # it; see Proxy. `etag: 50_000` sets the route's own limit in bytes.
     #
+    # A format after the path reaches cybertrain too, as Rails' own
+    # `resources` takes one: /reports.json with `cybertrain "/reports"` (not
+    # with `strip_prefix: true`, which would leave a format of nothing, nor
+    # where the path ends in a dynamic segment: "/:username" would take
+    # /robots.txt).
+    #
     # Each route is an ordinary Rails route whose endpoint is the proxy, so
     # it takes part in `bin/rails routes`, `scope`, `constraints` and the
     # path helpers (`reports_path`) like any other.
     module Routing
+      # What the path of a format's route ends with: a route of its own, so
+      # that the path's keeps its helper and takes no format.
+      FORMAT = ".:ctrain_format".freeze
+      private_constant :FORMAT
+
       def cybertrain(path = nil, via: :all, strip_prefix: false, as: nil, etag: false, **options, &block)
         prefix = strip_prefix ? Routing.join_paths(@scope[:path].to_s, path.to_s) : nil
         proxy = Cybertrain::Rails.proxy(strip_prefix: prefix, etag: etag)
@@ -52,6 +63,9 @@ module Cybertrain
           match "*ctrain_path", to: proxy, via: via, format: false, as: nil, **options
         else
           match normalized, to: proxy, via: via, format: false, as: as, **options
+          if !strip_prefix && Routing.format_after?(normalized)
+            match "#{normalized}#{FORMAT}", to: proxy, via: via, format: false, as: nil, **options
+          end
           match "#{normalized}/*ctrain_path", to: proxy, via: via, format: false, as: nil, **options
         end
       end
@@ -87,6 +101,22 @@ module Cybertrain
         text
       end
 
+      # Whether a format may follow path (without trailing slashes): only
+      # after a last segment that is fixed text, with and without each part
+      # in parentheses ("/:username(/posts)" may end in either).
+      def self.format_after?(path)
+        ends = endings(path).filter_map { |ending| chomp_slashes(ending).split("/").last }
+        ends.any? && ends.none?(/[:*]/)
+      end
+
+      # path with and without what is optional in it.
+      def self.endings(path)
+        optional = path[/\([^()]*\)/]
+        return [path] unless optional
+
+        endings(path.sub(optional) { "" }) + endings(path.sub(optional) { optional[1..-2] })
+      end
+
       # path without its leading and trailing slashes.
       def self.trim_slashes(path)
         text = chomp_slashes(path)
@@ -116,11 +146,14 @@ module Cybertrain
           @mapper.match(path, to: proxy_for(etag), via: via, format: false, **options)
         end
 
-        # Everything under path (path itself included).
+        # Everything under path (path itself included, a format after it too).
         def all(path, etag: nil, **options)
           proxy = proxy_for(etag)
           normalized = Routing.chomp_slashes(path.to_s)
           @mapper.match(normalized.empty? ? "/" : normalized, to: proxy, via: :all, format: false, **options)
+          if Routing.format_after?(normalized)
+            @mapper.match("#{normalized}#{FORMAT}", to: proxy, via: :all, format: false, **options, as: nil)
+          end
           @mapper.match("#{normalized}/*ctrain_path", to: proxy, via: :all, format: false)
         end
 

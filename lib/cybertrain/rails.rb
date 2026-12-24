@@ -86,6 +86,17 @@ module Cybertrain
         undo.merge(env)
       end
 
+      # Turns Active Record's query cache off for the rest of the running
+      # test. Rails (executor_around_test_case) and rspec-rails from 8.1.1
+      # run a test in the executor, which turns it on, and a write of
+      # cybertrain's, on a connection of its own, does not clear it: the
+      # same count before and after a request would answer the same number.
+      def read_afresh
+        return unless config.routes_enabled? && defined?(::ActiveRecord::Base)
+
+        ::ActiveRecord::Base.connection_handler.connection_pool_list(:all).each(&:disable_query_cache!)
+      end
+
       # Forget the configuration, stop a server this process started and
       # close the WebSocket connections (tests).
       def reset!
@@ -112,6 +123,7 @@ module Cybertrain
   end
 end
 
+require "cybertrain/rails/in_process"
 require "action_dispatch"
 ActionDispatch::Routing::Mapper.include(Cybertrain::Rails::Routing)
 

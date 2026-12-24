@@ -1,6 +1,7 @@
 Rails.application.routes.draw do
   get "/hello", to: "hello#index"
   cybertrain "/ctrain"
+  get "/articles/:id", to: "hello#index", as: :article
   # A path both applications answer: cybertrain first, Rails' controller
   # when config.cybertrain.on_unreachable passes.
   cybertrain do
