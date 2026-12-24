@@ -117,11 +117,11 @@ module Cybertrain
           # untagged example is committed, so that both see each other's rows,
           # and the example's are deleted after it. With a block, an open
           # transaction that is not that one is given to it. Active Record's
-          # query cache is off from then on (TestHelper.read_afresh).
+          # query cache is off from then on (Rails.read_afresh).
           def commit_rails_test
             return if in_transaction? || !Rails.config.database?
 
-            TestHelper.read_afresh
+            Rails.read_afresh
             ::ActiveRecord::Base.connection_pool.with_connection do |connection|
               next unless connection.transaction_open?
 

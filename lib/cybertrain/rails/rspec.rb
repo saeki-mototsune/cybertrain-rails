@@ -86,7 +86,7 @@ module Cybertrain
           install_in_process(config) if in_process?
           config.before(:each, cybertrain: true) do
             Cybertrain::Rails::TestHelper.start_server
-            Cybertrain::Rails::TestHelper.read_afresh
+            Cybertrain::Rails.read_afresh
           end
           # Last of the after hooks, once Capybara and the example's own hooks
           # are done with the database.
