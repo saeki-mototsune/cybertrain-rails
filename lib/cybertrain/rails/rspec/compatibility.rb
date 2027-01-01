@@ -115,16 +115,14 @@ module Cybertrain
 
           attr_accessor :record
 
-          # errors.add(:title, :blank) too, from a spec. The application's
-          # code has the framework's own method, which takes a text.
+          # From a spec, with Procs and every option too. The application's
+          # code has the framework's own method.
           def add(attr, *rest, **options)
             type = rest.first
             if InProcess.moved_code?(caller_locations(1, 1).first)
-              if type.is_a?(Symbol)
-                raise InProcess::Error, "errors.add(#{attr.inspect}, #{type.inspect}) in the cybertrain application: the " \
-                                        "framework's errors.add takes the message's text, a String, not a type"
-              end
-              return super.tap { types_of(attr) << (adding_type || { error: type }) }
+              details = { error: type.nil? || type.is_a?(Hash) ? :invalid : type }
+              details.merge!((type.is_a?(Hash) ? type : rest[1].to_h).merge(options).except(:message)) unless type.is_a?(String)
+              return super.tap { types_of(attr) << (adding_type || details) }
             end
 
             type = :invalid if type.nil?

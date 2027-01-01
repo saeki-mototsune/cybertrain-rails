@@ -134,7 +134,7 @@ class InProcessTest < Minitest::Test
       seen, printed = boot(CLASSES, "EAGER" => eager)
       assert_nil seen["error"]
       assert_equal [], seen["rails"]
-      assert_equal "Cybertrain::Model", seen["article"]
+      assert_equal "CybertrainApplicationRecord", seen["article"]
       assert_equal "cybertrain", seen["title"]
       assert_equal %w[ActiveRecord::Base ActionController::Base ApplicationController], seen["stay"]
       assert_equal ["a-b", 10, 3], seen["inside"]
@@ -167,7 +167,7 @@ class InProcessTest < Minitest::Test
       out["article"] = Article.superclass.to_s
       out["page"] = get("/articles").status
     RUBY
-    assert_equal [[true, false], "Cybertrain::Model", 200], seen.values_at("same", "article", "page")
+    assert_equal [[true, false], "CybertrainApplicationRecord", 200], seen.values_at("same", "article", "page")
   end
 
   def test_a_class_the_application_never_loads_is_an_error

@@ -167,7 +167,8 @@ RSpec.describe Article, type: :model do
     expect(Article.where(title: "Two").exists?(article.id)).to be false
     expect(Article.where(title: "One").exists?).to be true
     expect(Article.exists?).to be true
-    expect { Article.exists?(["title = ?", "One"]) }.to raise_error(ArgumentError, /exists\?/)
+    expect(Article.exists?(["title = ?", "One"])).to be true
+    expect(Article.exists?(["title = ?", "Two"])).to be false
   end
 
   it "reads and writes a record by name" do
@@ -194,21 +195,22 @@ RSpec.describe Article, type: :model do
   end
 
   describe "application code" do
-    it "adds an error by its text alone" do
+    it "adds an error by its type or its text" do
       product = Product.new
-      expect { product.refuse_name }.to raise_error(ArgumentError, /given 1, expected 2/)
-      expect { product.refuse_name_by_type }.to raise_error(Cybertrain::Rails::InProcess::Error, /errors\.add\(:name, :blank\).*takes the message's text/)
-      expect(product.errors).to be_empty
-      expect(product.errors.added?(:name, :blank)).to be false
+      product.refuse_name
+      expect(product.errors.added?(:name, :invalid)).to be true
+      product.refuse_name_by_type
+      expect(product.errors.added?(:name, :blank)).to be true
       product.refuse_name_in_words
-      expect(product.errors[:name]).to eq ["is odd"]
+      expect(product.errors[:name]).to eq ["is invalid", "can't be blank", "is odd"]
+      expect(product.errors.details[:name]).to eq [{ error: :invalid }, { error: :blank }, { error: "is odd" }]
     end
 
     it "gets none of it" do
       product = Product.new(name: nil).tap(&:valid?)
       expect { product.nameless? }.to raise_error(NoMethodError, /undefined method [`']added\?' for/)
       expect { Product.ordered? }.to raise_error(NoMethodError, /undefined method [`']reflect_on_association' for/)
-      expect(Product.only?([])).to be false
+      expect(Product.only?([])).to be true
       expect(Product.all).to eq []
     end
   end
