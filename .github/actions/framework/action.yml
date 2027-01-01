@@ -27,13 +27,15 @@ runs:
         sudo apt-get install -y libsqlite3-dev zlib1g-dev libssl-dev
 
     # Its own script fetches the commit of each package that its spin.lock
-    # pins, with git.
+    # pins, with git, and of those that its examples/blog, which the tests
+    # copy, needs besides.
     - name: Set CYBERTRAIN_LOAD_PATH
       shell: bash
       working-directory: vendor/cybertrain
       run: |
         path="$PWD"
-        for package in spinel-http spinel-mysql spinel-telemetry; do
+        for package in spinel-http spinel-mysql spinel-telemetry \
+                       cybertrain-hotwire cybertrain-agent cybertrain-authentication; do
           directory="$(ruby script/spin_package_path.rb "$package")"
           test -d "$directory"
           path="$path:$directory"

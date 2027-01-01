@@ -2,7 +2,7 @@ require "rails_helper"
 
 RSpec.describe Article, type: :model do
   it "is the cybertrain class, and the group is tagged by itself" do |example|
-    expect(described_class.superclass).to be Cybertrain::Model
+    expect(described_class).to be < Cybertrain::Model
     expect(example.metadata[:cybertrain]).to be true
   end
 

@@ -332,6 +332,18 @@ module Cybertrain
           raise Error, "#{whose}, which is emptied after each test, but it cannot be used: #{e.message}"
         end
 
+        # Runs the block without BUNDLER_SETUP, which `bundle exec` sets and
+        # RubyGems loads in every Ruby started from here. The loader takes
+        # RUBYOPT away from the Ruby that runs bin/gen.rb, but not this one;
+        # the bundle would load this gem's gemspec there, and gen would take
+        # Cybertrain::Rails for Rails.
+        def beside_bundler
+          setup = ENV.delete("BUNDLER_SETUP")
+          yield
+        ensure
+          ENV["BUNDLER_SETUP"] = setup if setup
+        end
+
         def require_loader
           return if @packages
 
@@ -362,7 +374,7 @@ module Cybertrain
 
         def refresh_generated_files(config)
           root = config.root_path.to_s
-          config.one_start_at_a_time { loader.generate!(root) unless loader.gen_current?(root) }
+          config.one_start_at_a_time { beside_bundler { loader.generate!(root) unless loader.gen_current?(root) } }
         end
 
         def load_application(config)

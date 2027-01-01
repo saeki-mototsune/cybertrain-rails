@@ -65,6 +65,19 @@ module Cybertrain
           # The jobs waiting to run: [id, kind, payload, run_at], oldest first.
           def queued = jobs("state = 'queued'")
 
+          # What perform_later was given, as a list: a job class keeps it in
+          # Active Job's format. Mail, and every job of a cybertrain before
+          # 0.8, has one Hash, by its names; a handler of its own, any JSON.
+          def arguments(job)
+            return job[:args] if job[:rails]
+            return [job[:args]] unless job_class?(job)
+
+            Cybertrain::Job::Arguments.load_payload(job[:payload], true)
+          end
+
+          # Whether a job class queued it, and not Job.enqueue or a mailer.
+          def job_class?(job) = job[:args].is_a?(Hash) && job[:args].key?("job_class")
+
           # Those perform_enqueued_jobs ran in this example.
           attr_reader :performed
 
@@ -130,8 +143,16 @@ module Cybertrain
 
             sql = "SELECT id, kind, payload, run_at FROM cybertrain_jobs WHERE #{condition} ORDER BY id"
             Cybertrain::DB.with { |connection| connection.execute(sql) }.map do |row|
-              { id: row["id"].to_i, kind: row["kind"].to_s, args: JSON.parse(row["payload"].to_s), at: row["run_at"].to_i }
+              payload = row["payload"].to_s
+              { id: row["id"].to_i, kind: row["kind"].to_s, args: parsed(payload), payload: payload, at: row["run_at"].to_i }
             end
+          end
+
+          # Job.enqueue takes any text, JSON or not.
+          def parsed(payload)
+            JSON.parse(payload)
+          rescue JSON::ParserError
+            payload
           end
 
           def run_after(floor, kind) = Cybertrain::Test::Jobs.perform_after(floor, kind, "perform_enqueued_jobs")
@@ -202,14 +223,14 @@ module Cybertrain
           def twice = exactly(:twice)
           def thrice = exactly(:thrice)
 
-          # Cybertrain's jobs take one Hash, kept as JSON. Matchers may
-          # stand for its values, or for all of it.
+          # Matchers may stand for an argument, or for a value of a Hash,
+          # whose names may be given as Symbols or as Strings.
           def with(*args, **options, &block)
             args << options unless options.empty?
             only("with #{args.map(&:inspect).join(", ")}") do |job|
-              given = job[:args].with_indifferent_access
-              found = args.empty? || (args.size == 1 && same_args?(args[0], given))
-              block&.call(given) if found
+              given = MailAndJobs.arguments(job).map { |value| value.is_a?(Hash) ? value.with_indifferent_access : value }
+              found = args.empty? || (args.size == given.size && args.zip(given).all? { |one, other| same_args?(one, other) })
+              block&.call(*given) if found
               found
             end
           end
@@ -266,7 +287,7 @@ module Cybertrain
           end
 
           def same_args?(expected, given)
-            return values_match?(expected, given) unless expected.is_a?(Hash)
+            return values_match?(expected, given) unless expected.is_a?(Hash) && given.is_a?(Hash)
 
             expected = expected.transform_keys(&:to_s)
             expected.keys.sort == given.keys.sort && expected.all? { |name, value| same_value?(value, given[name]) }
@@ -284,10 +305,15 @@ module Cybertrain
           def found
             return "none" if @queued.empty?
 
-            @queued.map { |job| "#{job[:kind]} with #{shown(job[:args])}" }.join(", ")
+            @queued.map { |job| "#{job[:kind]} with #{shown(job)}" }.join(", ")
           end
 
-          def shown(args) = (args.is_a?(Hash) ? args.except("html", "body") : args).inspect
+          def shown(job)
+            return job[:args].inspect if job[:rails]
+            return Cybertrain::Job::Arguments.shown(job[:payload]) if MailAndJobs.job_class?(job)
+
+            (job[:args].is_a?(Hash) ? job[:args].except("html", "body") : job[:args]).inspect
+          end
         end
 
         # The queue holds the finished mail, not the mailer's arguments.

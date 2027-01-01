@@ -126,7 +126,7 @@ class RSpecInProcessTest < Minitest::Test
   end
 
   def test_jobs_and_mail
-    assert_specs(33, "mail_and_jobs")
+    assert_specs(35, "mail_and_jobs")
   end
 
   def test_an_example_leaves_nothing_to_the_next

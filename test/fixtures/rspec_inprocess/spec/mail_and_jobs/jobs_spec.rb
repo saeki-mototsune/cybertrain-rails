@@ -16,12 +16,32 @@ RSpec.describe "Jobs", type: :request, cybertrain: true do
     expect(NotifyCommentJob).to have_been_enqueued.with("comment_id" => 1)
   end
 
+  it "with compares each argument, a record as a record" do
+    tea = Product.create!(name: "Tea", status: "draft", quantity: 1)
+    milk = Product.create!(name: "Milk", status: "draft", quantity: 1)
+    expect { CountJob.perform_later(tea, 3, note: "new") }.to have_enqueued_job(CountJob).with(tea, 3, note: "new")
+    expect { CountJob.perform_later(tea, 3) }.to have_enqueued_job(CountJob).with(tea, be > 2)
+    expect { CountJob.perform_later(tea, 3) }.to have_enqueued_job(CountJob).with { |product, _| expect(product.name).to eq "Tea" }
+    expect { expect { CountJob.perform_later(tea, 3) }.to have_enqueued_job(CountJob).with(milk, 3) }.to refused
+    expect { expect { CountJob.perform_later(tea, 3) }.to have_enqueued_job(CountJob).with(tea) }.to refused
+    perform_enqueued_jobs { CountJob.perform_later(milk, 7) }
+    expect(Product.find(milk.id).quantity).to eq 7
+  end
+
   it "and refuses what is not so" do
     expect { expect { nil }.to have_enqueued_job(RestockJob) }.to refused
     expect { expect { RestockJob.perform_later("name" => "Tea") }.to have_enqueued_job(RestockJob).with("name" => "Milk") }.to refused
     expect { expect { RestockJob.perform_later("name" => "Tea") }.not_to have_enqueued_job(RestockJob) }.to refused
     expect { expect { RestockJob.perform_later("name" => "Tea") }.to have_enqueued_job(RestockJob).twice }.to refused
     expect { expect(NotifyCommentJob).to have_been_enqueued }.to refused
+  end
+
+  it "passes what a handler of its own was given, JSON or not" do
+    Cybertrain::Job.register("plain") { |_text| nil }
+    ["null", "[1]", "", "tea"].each { |text| Cybertrain::Job.enqueue("plain", text) }
+    expect { RestockJob.perform_later("name" => "Tea") }.to have_enqueued_job(RestockJob).with("name" => "Tea")
+    expect { expect { Cybertrain::Job.enqueue("plain", "null") }.to have_enqueued_job(RestockJob) }
+      .to raise_error(RSpec::Expectations::ExpectationNotMetError, /plain with nil/)
   end
 
   it "at a time" do

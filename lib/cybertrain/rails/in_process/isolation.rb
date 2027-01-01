@@ -23,8 +23,16 @@ module Cybertrain
         HELPERS = %w[rate_limit jobs mailer mailer/later streams].freeze
 
         # Every statement of the application goes through this one method of
-        # its connection, on SQLite and MySQL, but for scripts.
+        # its connection, on SQLite and MySQL, but for scripts and for what
+        # opens and ends a transaction on SQLite. `BEGIN IMMEDIATE`, with which
+        # a save starts, takes the lock Rails' own transaction has to be
+        # committed before.
         module Statements
+          def exec_one(sql, *rest)
+            Isolation.before_statement(sql)
+            super
+          end
+
           def run_statement_now(sql, *rest)
             Isolation.before_statement(sql)
             super

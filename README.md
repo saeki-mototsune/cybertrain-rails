@@ -923,7 +923,7 @@ routes are on, the request still goes to cybertrain.
 **Jobs and mail, in process.** `have_enqueued_job` and `have_enqueued_mail`
 without a class, and `assert_enqueued_jobs`, `assert_enqueued_emails`,
 `assert_emails` and the like, count cybertrain's jobs and mail beside Active
-Job's; `have_enqueued_job(NotifyJob).with("comment_id" => 1)`,
+Job's; `have_enqueued_job(NotifyJob).with(comment)`,
 `perform_enqueued_jobs` and `ActionMailer::Base.deliveries` work.
 `enqueued_jobs` read directly holds Active Job's only.
 
@@ -951,8 +951,7 @@ end`, `routes { ... }`, event streams and WebSockets (use
 - a missing `belongs_to` parent is `errors[:article_id]`, "can't be blank";
 - `Article.new.id` is 0, `[article] == Article.all` is false (`Article.all ==
   [article]` is true), and there is no `destroyed?`, `sum`, `minimum` or
-  `maximum`;
-- a job takes one Hash.
+  `maximum`.
 
 **With the compiled server**, what looks inside the handling of a request
 cannot pass, because it happens in another process:
@@ -1067,10 +1066,12 @@ changing it, also build a cybertrain application that includes it.
 The tests of `spec_mode = :inprocess` run a real cybertrain application
 (`test/in_process_test.rb`, `test/in_process_gate_test.rb`,
 `test/rspec_inprocess_test.rb`) and are skipped unless `CYBERTRAIN_LOAD_PATH`
-names the framework and its packages:
+names the framework, its packages and those its `examples/blog` uses
+(`script/spin_package_path.rb NAME` in the framework prints each one's directory):
 
 ```sh
-CYBERTRAIN_LOAD_PATH=/src/CyberTrain:/src/spinel-http:/src/spinel-mysql:/src/spinel-telemetry \
+CYBERTRAIN_LOAD_PATH=/src/CyberTrain:/src/spinel-http:/src/spinel-mysql:/src/spinel-telemetry:\
+/src/cybertrain-hotwire:/src/cybertrain-agent:/src/cybertrain-authentication \
   bundle exec rake test
 ```
 
