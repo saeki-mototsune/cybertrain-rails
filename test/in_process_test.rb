@@ -8,10 +8,11 @@ require "tmpdir"
 # config.cybertrain.spec_mode = :inprocess. The setting itself needs nothing;
 # the rest boots Rails (test/fixtures/in_process) beside a real cybertrain
 # application (a copy of the framework's examples/blog), in child processes.
-# That needs the framework and its spinel packages, named by the variable the
-# mode itself reads, and is skipped without it:
+# That needs the framework, its spinel packages and those the blog uses, named
+# by the variable the mode itself reads, and is skipped without it:
 #
-#   CYBERTRAIN_LOAD_PATH=/src/CyberTrain:/src/spinel-http:/src/spinel-mysql:/src/spinel-telemetry \
+#   CYBERTRAIN_LOAD_PATH=/src/CyberTrain:/src/spinel-http:/src/spinel-mysql:/src/spinel-telemetry:\
+#   /src/cybertrain-hotwire:/src/cybertrain-agent:/src/cybertrain-authentication \
 #     bundle exec ruby -Itest test/in_process_test.rb
 class SpecModeTest < Minitest::Test
   def setup

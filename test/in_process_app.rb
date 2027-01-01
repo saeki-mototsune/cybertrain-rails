@@ -13,7 +13,7 @@ module CybertrainRailsTest
     FRAMEWORK = ENV.fetch("CYBERTRAIN_LOAD_PATH", "").split(File::PATH_SEPARATOR)
                    .find { |dir| File.file?(File.join(dir, "cybertrain/preview/embedded.rb")) }
     MISSING = "needs the cybertrain framework: set CYBERTRAIN_LOAD_PATH to its directory and those of its " \
-              "spinel-* packages (see the top of test/in_process_test.rb)".freeze
+              "spin packages (see the top of test/in_process_test.rb)".freeze
     # For test/rspec_inprocess_test.rb: an application with specs.
     SPECS = File.expand_path("fixtures/rspec_inprocess", __dir__)
     SPEC_ROUTES = <<~RUBY.freeze

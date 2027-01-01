@@ -1066,10 +1066,12 @@ changing it, also build a cybertrain application that includes it.
 The tests of `spec_mode = :inprocess` run a real cybertrain application
 (`test/in_process_test.rb`, `test/in_process_gate_test.rb`,
 `test/rspec_inprocess_test.rb`) and are skipped unless `CYBERTRAIN_LOAD_PATH`
-names the framework and its packages:
+names the framework, its packages and those its `examples/blog` uses
+(`script/spin_package_path.rb NAME` in the framework prints each one's directory):
 
 ```sh
-CYBERTRAIN_LOAD_PATH=/src/CyberTrain:/src/spinel-http:/src/spinel-mysql:/src/spinel-telemetry \
+CYBERTRAIN_LOAD_PATH=/src/CyberTrain:/src/spinel-http:/src/spinel-mysql:/src/spinel-telemetry:\
+/src/cybertrain-hotwire:/src/cybertrain-agent:/src/cybertrain-authentication \
   bundle exec rake test
 ```
 
