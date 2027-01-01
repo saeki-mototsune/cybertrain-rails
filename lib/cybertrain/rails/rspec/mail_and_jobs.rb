@@ -67,10 +67,10 @@ module Cybertrain
 
           # What perform_later was given, as a list: a job class keeps it in
           # Active Job's format. Mail, and every job of a cybertrain before
-          # 0.8, has one Hash, by its names.
+          # 0.8, has one Hash, by its names; a handler of its own, any JSON.
           def arguments(job)
             return job[:args] if job[:rails]
-            return [job[:args]] unless job[:args].key?("job_class")
+            return [job[:args]] unless job[:args].is_a?(Hash) && job[:args].key?("job_class")
 
             Cybertrain::Job::Arguments.load_payload(job[:payload], true)
           end
