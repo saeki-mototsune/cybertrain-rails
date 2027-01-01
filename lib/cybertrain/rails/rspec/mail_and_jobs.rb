@@ -70,10 +70,13 @@ module Cybertrain
           # 0.8, has one Hash, by its names; a handler of its own, any JSON.
           def arguments(job)
             return job[:args] if job[:rails]
-            return [job[:args]] unless job[:args].is_a?(Hash) && job[:args].key?("job_class")
+            return [job[:args]] unless job_class?(job)
 
             Cybertrain::Job::Arguments.load_payload(job[:payload], true)
           end
+
+          # Whether a job class queued it, and not Job.enqueue or a mailer.
+          def job_class?(job) = job[:args].is_a?(Hash) && job[:args].key?("job_class")
 
           # Those perform_enqueued_jobs ran in this example.
           attr_reader :performed
@@ -141,8 +144,15 @@ module Cybertrain
             sql = "SELECT id, kind, payload, run_at FROM cybertrain_jobs WHERE #{condition} ORDER BY id"
             Cybertrain::DB.with { |connection| connection.execute(sql) }.map do |row|
               payload = row["payload"].to_s
-              { id: row["id"].to_i, kind: row["kind"].to_s, args: JSON.parse(payload), payload: payload, at: row["run_at"].to_i }
+              { id: row["id"].to_i, kind: row["kind"].to_s, args: parsed(payload), payload: payload, at: row["run_at"].to_i }
             end
+          end
+
+          # Job.enqueue takes any text, JSON or not.
+          def parsed(payload)
+            JSON.parse(payload)
+          rescue JSON::ParserError
+            payload
           end
 
           def run_after(floor, kind) = Cybertrain::Test::Jobs.perform_after(floor, kind, "perform_enqueued_jobs")
@@ -300,9 +310,9 @@ module Cybertrain
 
           def shown(job)
             return job[:args].inspect if job[:rails]
-            return job[:args].except("html", "body").inspect unless job[:args].key?("job_class")
+            return Cybertrain::Job::Arguments.shown(job[:payload]) if MailAndJobs.job_class?(job)
 
-            Cybertrain::Job::Arguments.shown(job[:payload])
+            (job[:args].is_a?(Hash) ? job[:args].except("html", "body") : job[:args]).inspect
           end
         end
 

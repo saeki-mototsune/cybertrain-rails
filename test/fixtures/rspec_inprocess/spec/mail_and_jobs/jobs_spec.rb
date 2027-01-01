@@ -36,6 +36,14 @@ RSpec.describe "Jobs", type: :request, cybertrain: true do
     expect { expect(NotifyCommentJob).to have_been_enqueued }.to refused
   end
 
+  it "passes what a handler of its own was given, JSON or not" do
+    Cybertrain::Job.register("plain") { |_text| nil }
+    ["null", "[1]", "", "tea"].each { |text| Cybertrain::Job.enqueue("plain", text) }
+    expect { RestockJob.perform_later("name" => "Tea") }.to have_enqueued_job(RestockJob).with("name" => "Tea")
+    expect { expect { Cybertrain::Job.enqueue("plain", "null") }.to have_enqueued_job(RestockJob) }
+      .to raise_error(RSpec::Expectations::ExpectationNotMetError, /plain with nil/)
+  end
+
   it "at a time" do
     freeze_time do
       expect { RestockJob.perform_in(60, "name" => "Tea") }.to have_enqueued_job(RestockJob).at(60.seconds.from_now)
