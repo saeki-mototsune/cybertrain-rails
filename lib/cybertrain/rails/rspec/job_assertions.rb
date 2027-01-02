@@ -37,7 +37,7 @@ module Cybertrain
               return super unless MailAndJobs.job?(job)
 
               matcher = HaveEnqueued.new(job.name, block_form: !block.nil?).at_least(1)
-              matcher.only(nil) { |queued| queued[:kind] == job.job_kind }
+              matcher.only(nil) { |queued| queued[:kind] == job.name }
               matcher.with(*args) if args
               matcher.at(at.acts_like?(:time) ? ::RSpec::Matchers::BuiltIn::BeWithin.new(1).of(at) : at) if at
               matcher.on_queue(queue) if queue
@@ -71,7 +71,7 @@ module Cybertrain
             # block, those it enqueues; without one, all that wait. A job that
             # raises fails the example.
             def perform_enqueued_jobs(only: nil, except: nil, queue: nil, at: nil, &block)
-              floor = block ? MailAndJobs.last_id : 0
+              floor = block && MailAndJobs.last_id
               result = super
               MailAndJobs.perform(floor, only: only, except: except, queue: queue, at: at)
               result
@@ -97,12 +97,23 @@ module Cybertrain
               perform_enqueued_jobs(only: Mails.new { |job| delivery_job_filter(job) }, queue: queue, at: at, &)
             end
 
-            def assert_enqueued_email_with(mailer, *, **, &)
-              return super unless MailAndJobs.mailer?(mailer)
-
-              RSpec.not_supported("assert_enqueued_email_with(#{mailer}, ...)",
-                                  "the queued mail does not keep the mailer's arguments; use have_enqueued_mail with a " \
-                                  "mailer class, or perform_enqueued_jobs and ActionMailer::Base.deliveries")
+            def assert_enqueued_email_with(mailer, action, params: nil, args: nil, queue: nil, &block)
+              if defined?(Cybertrain::Mailer::Parameterized) && mailer.is_a?(Cybertrain::Mailer::Parameterized)
+                params = mailer.mailer_params
+              elsif !MailAndJobs.mailer?(mailer)
+                return super
+              elsif !mailer.is_a?(Class)
+                RSpec.not_supported("assert_enqueued_email_with(#{mailer}, ...)", "its queued mail does not name it")
+              end
+              args = Array(args) unless args.is_a?(Proc)
+              matcher = MailAndJobs.enqueued_mail(mailer.to_s, action, block_form: !block.nil?).at_least(1)
+              matcher.only("with params #{params.inspect} and arguments #{args.inspect}") do |job|
+                given = MailAndJobs.mail_arguments(job)
+                (params || {}) === given[0] && args === given[1]
+              end
+              matcher.on_queue(queue) if queue
+              assert matcher.matches?(block), -> { matcher.failure_message }
+              nil
             end
           end
         end

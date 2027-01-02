@@ -37,11 +37,15 @@ RSpec.describe "Both queues", type: :request, cybertrain: true do
       expect { expect { rails_job }.not_to have_enqueued_job.with("a") }.to refused
     end
 
-    it "knows Rails' queues and priorities, and refuses them for the application's" do
+    it "knows the queues and priorities of both" do
       expect { rails_job }.to have_enqueued_job.on_queue("default")
       expect { rails_job }.not_to have_enqueued_job.on_queue("low")
-      expect { expect { job }.not_to have_enqueued_job.on_queue("low") }.to unsupported
-      expect { expect { job }.not_to have_enqueued_job.at_priority(5) }.to unsupported
+      low = RestockJob.set(queue: :low, priority: 5)
+      expect { [low.perform_later("name" => "Tea"), rails_job] }.to have_enqueued_job.on_queue(:low)
+      expect { [low.perform_later("name" => "Tea"), rails_job] }.to have_enqueued_job.at_priority(5)
+      expect { job }.not_to have_enqueued_job.on_queue("low")
+      expect { job }.not_to have_enqueued_job.at_priority(5)
+      expect { expect { low.perform_later("name" => "Tea") }.not_to have_enqueued_job.on_queue("low") }.to refused
     end
 
     it "refuses a mail of either" do
@@ -95,7 +99,8 @@ RSpec.describe "Both queues", type: :request, cybertrain: true do
       expect { assert_enqueued_jobs(1) { [job, rails_job] } }.to refused
       assert_enqueued_jobs(1, only: [RestockJob]) { [job, rails_job] }
       expect { assert_enqueued_jobs(1, only: ->(_) { true }) { job } }.to unsupported
-      expect { assert_enqueued_jobs(0, queue: "low") { job } }.to unsupported
+      assert_enqueued_jobs(0, queue: "low") { job }
+      assert_enqueued_jobs(1, queue: "low") { [job, RestockJob.set(queue: :low).perform_later("name" => "Milk")] }
     end
 
     it "assert_enqueued_with" do
@@ -104,7 +109,10 @@ RSpec.describe "Both queues", type: :request, cybertrain: true do
       expect { assert_enqueued_with(job: RestockJob, args: [{ "name" => "Milk" }]) { job } }.to refused
       expect { assert_enqueued_with(job: RestockJob) { nil } }.to refused
       expect { assert_enqueued_with(job: RestockJob, at: 1.hour.from_now) { job } }.to refused
-      expect { assert_enqueued_with(job: RestockJob, queue: "low") { job } }.to unsupported
+      expect { assert_enqueued_with(job: RestockJob, queue: "low") { job } }.to refused
+      assert_enqueued_with(job: RestockJob, queue: "low", priority: 2) do
+        RestockJob.set(queue: :low, priority: 2).perform_later("name" => "Tea")
+      end
       expect { assert_enqueued_with(job: RailsJob) { job } }.to refused
       assert_enqueued_with(job: RailsJob, args: ["a"]) { rails_job }
     end
@@ -122,7 +130,12 @@ RSpec.describe "Both queues", type: :request, cybertrain: true do
     it "perform_enqueued_jobs but for some" do
       perform_enqueued_jobs(except: RestockJob) { [job, rails_job] }
       expect(Product.count).to eq 0
-      expect { perform_enqueued_jobs(queue: "low") }.to unsupported
+      perform_enqueued_jobs(queue: "low")
+      expect(Product.count).to eq 0
+      perform_enqueued_jobs(at: 1.hour.from_now) { RestockJob.set(wait: 2.hours).perform_later("name" => "Milk") }
+      expect(Product.count).to eq 0
+      perform_enqueued_jobs(queue: "default")
+      expect(Product.count).to eq 2
     end
   end
 
@@ -133,7 +146,13 @@ RSpec.describe "Both queues", type: :request, cybertrain: true do
       expect { assert_no_enqueued_emails }.to refused
       expect { assert_enqueued_emails(1) { [mail, mail] } }.to refused
       assert_no_enqueued_emails { [job, rails_job] }
-      expect { assert_enqueued_email_with(NoticeMailer, :sold) { mail } }.to unsupported
+      assert_enqueued_email_with(NoticeMailer, :sold, args: ["a@example.com"]) { mail }
+      assert_enqueued_email_with(NoticeMailer, :sold, args: ->(args) { args[0].include?("@") }) { mail }
+      expect { assert_enqueued_email_with(NoticeMailer, :sold) { mail } }.to refused
+      expect { assert_enqueued_email_with(NoticeMailer, :sold, args: "a@example.com", queue: "low") { mail } }.to refused
+      given = NoticeMailer.with(copy: "b@example.com")
+      assert_enqueued_email_with(given, :sold, args: "a@example.com") { given.sold("a@example.com").deliver_later }
+      expect { assert_enqueued_email_with(given, :sold, args: "a@example.com") { mail } }.to refused
       expect { assert_enqueued_email_with(PasswordsMailer, :reset) { nil } }.to unsupported
       assert_enqueued_email_with(RailsMailer, :hello) { rails_mail }
     end

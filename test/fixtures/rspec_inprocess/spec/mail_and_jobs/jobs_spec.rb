@@ -46,7 +46,7 @@ RSpec.describe "Jobs", type: :request, cybertrain: true do
 
   it "at a time" do
     freeze_time do
-      expect { RestockJob.perform_in(60, "name" => "Tea") }.to have_enqueued_job(RestockJob).at(60.seconds.from_now)
+      expect { RestockJob.set(wait: 1.minute).perform_later("name" => "Tea") }.to have_enqueued_job(RestockJob).at(60.seconds.from_now)
       expect { RestockJob.perform_later("name" => "Tea") }.to have_enqueued_job(RestockJob).at(:no_wait)
     end
   end
@@ -87,6 +87,5 @@ RSpec.describe "Jobs", type: :request, cybertrain: true do
   it "says what it cannot" do
     unsupported = Cybertrain::Rails::RSpec::NotSupported
     expect { expect { nil }.to have_performed_job(RestockJob) }.to raise_error(unsupported, /perform_enqueued_jobs/)
-    expect { have_enqueued_job(RestockJob).on_queue("low") }.to raise_error(unsupported, /no queues/)
   end
 end

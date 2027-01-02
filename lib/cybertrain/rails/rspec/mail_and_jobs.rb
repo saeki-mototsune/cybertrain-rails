@@ -29,10 +29,7 @@ module Cybertrain
             return unless Cybertrain.const_defined?(:Mailer)
 
             Cybertrain::Mailer.singleton_class.prepend(Deliveries)
-            return unless defined?(::ActionMailer)
-
-            require "mail"
-            Compatibility.add(Cybertrain::MailMessage, MessageMethods)
+            require "mail" if defined?(::ActionMailer)
           end
 
           # A mail the application delivered in this test, in Rails' list.
@@ -62,21 +59,39 @@ module Cybertrain
           # A mailer of the application, a class or a module of its own.
           def mailer?(mailer) = Cybertrain.const_defined?(:Mailer) && RSpec.moved?(mailer)
 
-          # The jobs waiting to run: [id, kind, payload, run_at], oldest first.
+          # The jobs waiting to run, oldest first.
           def queued = jobs("state = 'queued'")
 
-          # What perform_later was given, as a list: a job class keeps it in
-          # Active Job's format. Mail, and every job of a cybertrain before
-          # 0.8, has one Hash, by its names; a handler of its own, any JSON.
+          # What perform_later or the mailer's action was given, as a list;
+          # a mailer's `with` makes it one Hash of params: and args:, as in
+          # Active Job. A handler of its own was given one text or JSON value,
+          # a Cybertrain::MailMessage its fields.
           def arguments(job)
             return job[:args] if job[:rails]
-            return [job[:args]] unless job_class?(job)
+            return Cybertrain::Job::Arguments.load_payload(job[:payload], true) if job_class?(job)
+            return [job[:args]] unless mailer_class?(job)
 
-            Cybertrain::Job::Arguments.load_payload(job[:payload], true)
+            params, args = mail_arguments(job)
+            params.empty? ? args : [{ params: params, args: args }]
           end
+
+          # What `with` and the action were given.
+          def mail_arguments(job)
+            [job[:args]["params"], job[:args]["arguments"]].map { |value| Cybertrain::Job::Arguments.load_safely(value) }
+          end
+
+          # Whether a mailer class queued it, and not a MailMessage.
+          def mailer_class?(job) = job[:kind] == MAIL_KIND && job[:args].is_a?(Hash) && job[:args].key?("arguments")
 
           # Whether a job class queued it, and not Job.enqueue or a mailer.
           def job_class?(job) = job[:args].is_a?(Hash) && job[:args].key?("job_class")
+
+          # The matcher of a mailer class's mail.
+          def enqueued_mail(mailer, action, block_form:)
+            HaveEnqueued.new([mailer, action].compact.join("."), block_form: block_form).only(nil) do |job|
+              mailer_class?(job) && job[:args]["mailer"] == mailer && (action.nil? || job[:args]["action"] == action.to_s)
+            end
+          end
 
           # Those perform_enqueued_jobs ran in this example.
           attr_reader :performed
@@ -94,23 +109,21 @@ module Cybertrain
             end
             jobs = jobs.select { |job| kinds(only).include?(job[:kind]) } if only
             jobs = jobs.reject { |job| kinds(except).include?(job[:kind]) } if except
-            RSpec.not_supported("queue:", "cybertrain's jobs have no queues") if queue && jobs.any?
-            jobs
+            queue ? jobs.select { |job| job[:queue] == queue.to_s } : jobs
           end
 
-          # Runs the jobs newer than the id floor, and those they enqueue.
+          # With a floor, the id of the newest job before a block, runs the
+          # jobs newer than it and those they enqueue; without one, those that
+          # wait now, each once.
           def perform(floor, only: nil, except: nil, queue: nil, at: nil)
-            waiting = -> { chosen(queued.select { |job| job[:id] > floor }, only: only, except: except, queue: queue) }
-            return if waiting.call.empty?
+            waiting = queued.select { |job| job[:id] > floor.to_i }
+            return if chosen(waiting, only: only, except: except, queue: queue).empty?
 
-            RSpec.not_supported("perform_enqueued_jobs with at:", "all that wait are run") if at
+            filter = Cybertrain::Test::JobFilter.new(only && kinds(only), except && kinds(except), queue, at, floor.to_i)
             ran = finished
             begin
-              if only || except
-                nil while waiting.call.map { |job| job[:kind] }.uniq.sum { |kind| run_after(floor, kind) }.positive?
-              else
-                run_after(floor, "")
-              end
+              run = floor ? :perform_all : :perform_queued
+              Cybertrain::Test::Jobs.public_send(run, filter, "perform_enqueued_jobs")
             ensure
               @performed.concat(finished.reject { |job| ran.include?(job) })
             end
@@ -122,6 +135,7 @@ module Cybertrain
             mail.cc = addresses(message.mail_cc) unless message.mail_cc.empty?
             mail.bcc = addresses(message.mail_bcc) unless message.mail_bcc.empty?
             mail.reply_to = addresses(message.mail_reply_to) unless message.mail_reply_to.empty?
+            message.mail_headers.each { |name, text| mail[name] = text }
             message.mail_attachments.each do |file|
               mail.attachments[file.attachment_filename] = { mime_type: file.attachment_mime_type, content: file.attachment_content }
             end
@@ -141,10 +155,11 @@ module Cybertrain
           def jobs(condition)
             return [] unless queue?
 
-            sql = "SELECT id, kind, payload, run_at FROM cybertrain_jobs WHERE #{condition} ORDER BY id"
+            sql = "SELECT id, kind, payload, queue, priority, run_at FROM cybertrain_jobs WHERE #{condition} ORDER BY id"
             Cybertrain::DB.with { |connection| connection.execute(sql) }.map do |row|
               payload = row["payload"].to_s
-              { id: row["id"].to_i, kind: row["kind"].to_s, args: parsed(payload), payload: payload, at: row["run_at"].to_i }
+              { id: row["id"].to_i, kind: row["kind"].to_s, args: parsed(payload), payload: payload,
+                queue: row["queue"].to_s, priority: row["priority"].to_i, at: row["run_at"].to_i }
             end
           end
 
@@ -155,13 +170,11 @@ module Cybertrain
             payload
           end
 
-          def run_after(floor, kind) = Cybertrain::Test::Jobs.perform_after(floor, kind, "perform_enqueued_jobs")
-
           def kinds(filter)
             return [MAIL_KIND] if filter.is_a?(JobAssertions::Mails)
 
             Array(filter).filter_map do |klass|
-              next klass.job_kind if job?(klass)
+              next klass.name if job?(klass)
 
               MAIL_KIND if defined?(::ActionMailer::MailDeliveryJob) && klass.is_a?(Class) && klass <= ::ActionMailer::MailDeliveryJob
             end
@@ -187,14 +200,6 @@ module Cybertrain
           end
 
           def addresses(text) = text.split(",").map(&:strip)
-        end
-
-        # What a mailer spec reads of the mail an action answers
-        # (NoticeMailer.sold(address).subject), for specs as Compatibility's.
-        module MessageMethods
-          %i[subject to from cc bcc reply_to body text_part html_part attachments parts multipart? encoded].each do |name|
-            define_method(name) { MailAndJobs.mail_of(self).public_send(name) }
-          end
         end
 
         # have_enqueued_job and have_enqueued_mail over cybertrain's queue.
@@ -241,8 +246,8 @@ module Cybertrain
             only("at #{time}") { |job| time.respond_to?(:matches?) ? time.matches?(Time.at(job[:at])) : job[:at] == time.to_i }
           end
 
-          def on_queue(_name) = RSpec.not_supported("on_queue", "cybertrain's jobs have no queues")
-          def at_priority(_priority) = RSpec.not_supported("at_priority", "cybertrain's jobs have no priorities")
+          def on_queue(name) = only("on queue #{name}") { |job| job[:queue] == name.to_s }
+          def at_priority(priority) = only("at priority #{priority}") { |job| job[:priority] == priority }
 
           # Exactly one unless told; negated, none at all, whatever count
           # was asked for. As rspec-rails'.
@@ -305,27 +310,18 @@ module Cybertrain
           def found
             return "none" if @queued.empty?
 
-            @queued.map { |job| "#{job[:kind]} with #{shown(job)}" }.join(", ")
+            @queued.map { |job| "#{named(job)} with #{shown(job)}#{" on queue #{job[:queue]}" if job[:queue]}" }.join(", ")
           end
+
+          def named(job) = MailAndJobs.mailer_class?(job) ? job[:args].values_at("mailer", "action").join(".") : job[:kind]
 
           def shown(job)
             return job[:args].inspect if job[:rails]
+            return Cybertrain::Job::Arguments.plain(job[:args].slice("params", "arguments")).inspect if MailAndJobs.mailer_class?(job)
             return Cybertrain::Job::Arguments.shown(job[:payload]) if MailAndJobs.job_class?(job)
 
             (job[:args].is_a?(Hash) ? job[:args].except("html", "body") : job[:args]).inspect
           end
-        end
-
-        # The queue holds the finished mail, not the mailer's arguments.
-        module MailWithoutArguments
-          def with(*, **)
-            RSpec.not_supported("have_enqueued_mail(...).with", "the queued mail does not keep the mailer's arguments; " \
-                                                                "use perform_enqueued_jobs and ActionMailer::Base.deliveries")
-          end
-        end
-
-        class EnqueuedMail < HaveEnqueued
-          include MailWithoutArguments
         end
 
         # Without a class: the application's jobs and Active Job's. The
@@ -335,7 +331,6 @@ module Cybertrain
           def initialize(what, rails)
             super(what, block_form: true)
             @rails = rails
-            @rails_only = []
             @given = nil
           end
 
@@ -344,7 +339,8 @@ module Cybertrain
           end
 
           def with(*args, **options, &block)
-            @given = block
+            # Of a mail, rspec-rails leaves out what is not the action's.
+            @given = block && @rails.respond_to?(:yield_mail_args, true) ? @rails.send(:yield_mail_args, block) : block
             @rails.with(*args, *(options unless options.empty?))
             super
           end
@@ -354,22 +350,20 @@ module Cybertrain
             super
           end
 
-          def on_queue(name) = rails_only(:on_queue, name)
-          def at_priority(priority) = rails_only(:at_priority, priority)
+          def on_queue(name)
+            @rails.on_queue(name)
+            super
+          end
+
+          def at_priority(priority)
+            @rails.at_priority(priority)
+            super
+          end
 
           private
 
-          def rails_only(chained, value)
-            @rails.public_send(chained, value)
-            @rails_only << chained
-            @checks << ["#{chained} #{value}", ->(_) { true }]
-            self
-          end
-
           def run(actual)
             super
-            ours = @queued.reject { |job| job[:rails] }
-            HaveEnqueued.instance_method(@rails_only.first).bind_call(self, nil) if @rails_only.any? && ours.any?
             @matching.select! { |job| !job[:rails] || @rails.send(:matches_constraints?, job[:rails]) }
             @matching.each { |job| @given.call(*job[:args]) if job[:rails] } if @given
             true
@@ -386,10 +380,6 @@ module Cybertrain
               { id: payload["job_id"], kind: payload[:job].name, args: @rails.send(:deserialize_arguments, payload), rails: payload }
             end
           end
-        end
-
-        class EitherMail < EitherQueue
-          include MailWithoutArguments
         end
 
         # In every group, before rspec-rails' own.
@@ -411,7 +401,7 @@ module Cybertrain
             return enqueued_mail(mailer, action) if MailAndJobs.mailer?(mailer)
             return super unless mailer.nil? && MailAndJobs.rails_jobs?
 
-            EitherMail.new("a mail", super).only(nil) { |job| job[:kind] == MAIL_KIND }
+            EitherQueue.new("a mail", super).only(nil) { |job| job[:kind] == MAIL_KIND }
           end
           alias have_enqueued_email have_enqueued_mail
           alias enqueue_mail have_enqueued_mail
@@ -433,7 +423,7 @@ module Cybertrain
           def perform_enqueued_jobs(only: nil, except: nil, queue: nil, at: nil, &block)
             return super if defined?(::ActiveJob::TestHelper) && is_a?(::ActiveJob::TestHelper)
 
-            floor = block ? MailAndJobs.last_id : 0
+            floor = block && MailAndJobs.last_id
             result = block&.call
             MailAndJobs.perform(floor, only: only, except: except, queue: queue, at: at)
             result
@@ -442,7 +432,7 @@ module Cybertrain
           private
 
           def enqueued_job(job, block_form)
-            HaveEnqueued.new(job.name, block_form: block_form).only(nil) { |queued| queued[:kind] == job.job_kind }
+            HaveEnqueued.new(job.name, block_form: block_form).only(nil) { |queued| queued[:kind] == job.name }
           end
 
           def enqueued_mail(mailer, action)
@@ -452,9 +442,7 @@ module Cybertrain
                                   "use perform_enqueued_jobs and ActionMailer::Base.deliveries")
             end
 
-            EnqueuedMail.new([mailer.name, action].compact.join("."), block_form: true).only(nil) do |job|
-              job[:kind] == MAIL_KIND && job[:args]["mailer"] == mailer.name && (action.nil? || job[:args]["action"] == action.to_s)
-            end
+            MailAndJobs.enqueued_mail(mailer.name, action, block_form: true)
           end
 
           def no_performed_jobs

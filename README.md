@@ -923,8 +923,10 @@ routes are on, the request still goes to cybertrain.
 **Jobs and mail, in process.** `have_enqueued_job` and `have_enqueued_mail`
 without a class, and `assert_enqueued_jobs`, `assert_enqueued_emails`,
 `assert_emails` and the like, count cybertrain's jobs and mail beside Active
-Job's; `have_enqueued_job(NotifyJob).with(comment)`,
-`perform_enqueued_jobs` and `ActionMailer::Base.deliveries` work.
+Job's; `have_enqueued_job(NotifyJob).with(comment).on_queue("low")`,
+`have_enqueued_mail(UserMailer, :welcome).with(user)`,
+`assert_enqueued_email_with`, `perform_enqueued_jobs` and
+`ActionMailer::Base.deliveries` work.
 `enqueued_jobs` read directly holds Active Job's only.
 
 **shoulda-matchers** that work on cybertrain's models:
@@ -939,19 +941,17 @@ promised, among them `define_enum_for`, `validate_confirmation_of`,
 
 **Not supported in process**, with an error that says so: `controller do ...
 end`, `routes { ... }`, event streams and WebSockets (use
-`CYBERTRAIN_SPEC=server`), `have_performed_job`, `assert_performed_with`,
-`on_queue`, `at_priority`, `have_enqueued_mail(...).with(...)`,
-`assert_enqueued_email_with`.
+`CYBERTRAIN_SPEC=server`), `have_performed_job` and `assert_performed_with` of
+a cybertrain job, and `have_enqueued_mail` and `assert_enqueued_email_with` of
+a mailer that is a module.
 
 **Where cybertrain differs from Rails**, a spec differs too:
 
-- a session value is a String (`session[:last_article_id]` is `"81"`);
 - `Cybertrain::RecordNotFound` is a 404 only where the application rescues it,
   so a controller spec sees the 404 and no exception;
 - a missing `belongs_to` parent is `errors[:article_id]`, "can't be blank";
-- `Article.new.id` is 0, `[article] == Article.all` is false (`Article.all ==
-  [article]` is true), and there is no `destroyed?`, `sum`, `minimum` or
-  `maximum`.
+- `Article.new.id` is 0, and `[article] == Article.all` is false (`Article.all ==
+  [article]` is true).
 
 **With the compiled server**, what looks inside the handling of a request
 cannot pass, because it happens in another process:
