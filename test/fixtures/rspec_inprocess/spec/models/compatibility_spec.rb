@@ -47,11 +47,11 @@ RSpec.describe Article, type: :model do
       expect(article.errors.messages).not_to have_key(:title)
     end
 
-    it "names the kind of an error whose text the application gave" do
+    it "has the text for the type of an error added as a text, as Rails has" do
       user = User.new(email_address: "not one", password: "correct horse")
       user.valid?
-      expect(user.errors.of_kind?(:email_address, :invalid)).to be true
-      expect(user.errors.of_kind?(:email_address, :taken)).to be false
+      expect(user.errors.of_kind?(:email_address, "is invalid")).to be true
+      expect(user.errors.of_kind?(:email_address, :invalid)).to be false
     end
 
     it "takes a symbol in add, as a stubbed validation does" do
@@ -208,7 +208,7 @@ RSpec.describe Article, type: :model do
 
     it "gets none of it" do
       product = Product.new(name: nil).tap(&:valid?)
-      expect { product.nameless? }.to raise_error(NoMethodError, /undefined method [`']added\?' for/)
+      expect { product.name_column? }.to raise_error(NoMethodError, /undefined method [`']has_attribute\?' for/)
       expect { Product.ordered? }.to raise_error(NoMethodError, /undefined method [`']reflect_on_association' for/)
       expect(Product.only?([])).to be true
       expect(Product.all).to eq []

@@ -12,7 +12,7 @@ env:
   # The framework the tests run on: a commit of saeki-mototsune/CyberTrain, in
   # full and named here only, so that this repository's result does not change
   # with a push there. Take a commit of its main.
-  CYBERTRAIN_REF: 82dda913d2e79a38a9e2deb95d19e41c00bc0533
+  CYBERTRAIN_REF: 3872d51d38bfba5078ee52755054f8e4c87c6d6d
 
 # A new push to a pull request cancels the run still going for its previous
 # commit. A push to main is in a group of its own (its run id), so it is

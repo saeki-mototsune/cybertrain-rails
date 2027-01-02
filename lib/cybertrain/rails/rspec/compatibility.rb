@@ -33,10 +33,6 @@ module Cybertrain
             add(Cybertrain::Relation, RelationMethods)
             add(Cybertrain::Model, RecordMethods)
             add(Cybertrain::Model.singleton_class, ModelMethods)
-            add(Cybertrain::RelationDelegation, DelegatedMethods)
-            Cybertrain::Errors.prepend(ErrorTypes)
-            Cybertrain::Model.prepend(ErrorsOfRecord)
-            Cybertrain::Validator.prepend(ValidatorTypes)
             ::RSpec::Matchers::BuiltIn::RaiseError.prepend(RaiseError)
           end
 
@@ -108,208 +104,43 @@ module Cybertrain
           end
         end
 
-        # The error type behind each message, as ActiveModel::Error has it:
-        # the framework keeps the text only.
-        module ErrorTypes
-          attr_accessor :adding_type
-
-          attr_accessor :record
-
-          # From a spec, with Procs and every option too. The application's
-          # code has the framework's own method.
-          def add(attr, *rest, **options)
-            type = rest.first
-            if InProcess.moved_code?(caller_locations(1, 1).first)
-              details = { error: type.nil? || type.is_a?(Hash) ? :invalid : type }
-              details.merge!((type.is_a?(Hash) ? type : rest[1].to_h).merge(options).except(:message)) unless type.is_a?(String)
-              return super.tap { types_of(attr) << (adding_type || details) }
-            end
-
-            type = :invalid if type.nil?
-            type = type.call(record, options) if type.respond_to?(:call)
-            super(attr, type.is_a?(Symbol) ? message_text(attr, type, options) : type)
-            types_of(attr) << { error: type }.merge(options.except(:message))
-            nil
-          end
-
-          def clear
-            @types = nil
-            super
-          end
-
-          def replace_messages__cast(attr, message)
-            types_of(attr).replace([{ error: message }])
-            super
-          end
-
-          # In the order of the attribute's messages.
-          def types_of(attr) = (@types ||= {})[attr.to_sym] ||= []
-
-          # The message of a type, or what message: has in its place: a
-          # text, another type, or a Proc given the record and the options.
-          def message_text(attr, type, options)
-            message = options[:message]
-            options = options.except(:message)
-            if message.respond_to?(:call)
-              names = { attribute: CybertrainI18n.human_attribute_name(model_key, attr.to_s), model: CybertrainI18n.human_model_name(model_key) }
-              message = message.call(record, names.merge(options))
-            end
-            return CybertrainI18n.interpolate_vars(message, CybertrainI18n.interpolation_vars(options)) if message.is_a?(String)
-
-            CybertrainI18n.error_message(model_key, attr, message || type, options)
-          end
-
-          # nil when the application's locales have no such message.
-          def type_text(attr, type, options)
-            CybertrainI18n.error_message(model_key, attr, type, options)
-          rescue CybertrainI18n::MissingTranslationData
-            nil
-          end
-        end
-
-        # Which record the errors are of, for a message that is a Proc.
-        module ErrorsOfRecord
-          def errors = super.tap { |errors| errors.record = self }
-        end
-
-        # Which rule adds a message, with the options Rails' own gives it.
-        module ValidatorTypes
-          WITH_VALUE = %i[inclusion exclusion format numericality uniqueness comparison].freeze
-
-          def add_message_on(record, target, type, options)
-            details = { error: type }.merge(options.except(:count_text))
-            details[:count] = numeric(options[:count_text]) if options.key?(:count_text)
-            details[:value] = record.read_attribute(attr) if WITH_VALUE.include?(kind)
-            record.errors.adding_type = details
-            super
-          ensure
-            record.errors.adding_type = nil
-          end
-
-          private
-
-          def numeric(text) = Integer(text, exception: false) || Float(text, exception: false) || text
-        end
-
-        # One message, as ActiveModel::Error reads.
-        Error = Struct.new(:attribute, :type, :message, :full_message, :options)
-
-        # From a spec, as ActiveModel::Errors' (the message of a type is
-        # looked up when the application added a text of its own).
+        # What ActiveModel::Errors has beyond the framework's: a Proc for the
+        # type or the message, and [] for an attribute without an error.
         module ErrorMethods
-          def added?(attr, type = :invalid, options = {})
-            return self[attr.to_sym].include?(type.to_s) unless type.is_a?(Symbol)
+          def add(attr, type = :invalid, options = {})
+            message = type.is_a?(Hash) ? type[:message] : options[:message]
+            return FRAMEWORK unless type.respond_to?(:call) || message.respond_to?(:call)
 
-            types_of(attr).any? do |details|
-              next details[:error] == type_text(attr, type, options) if details[:error].is_a?(String)
+            return add(attr, type.call(@record, options), options) if type.respond_to?(:call)
 
-              details == { error: type }.merge(options.except(:message, :if, :unless, :on))
-            end
-          end
-
-          def of_kind?(attr, type = :invalid)
-            return self[attr.to_sym].include?(type.to_s) unless type.is_a?(Symbol)
-
-            types_of(attr).any? { |details| details[:error] == type || details[:error] == type_text(attr, type, {}) }
-          end
-
-          def messages = keys.to_h { |name| [name, self[name].dup] }.tap { |all| all.default = [].freeze }
-          def to_hash(full_messages = false)
-            full_messages ? keys.to_h { |name| [name, full_messages_for(name)] } : messages
-          end
-
-          def details
-            keys.to_h { |name| [name, types_of(name).map(&:dup)] }.tap { |all| all.default = [].freeze }
-          end
-
-          def full_messages_for(attr)
-            self[attr.to_sym].map { |text| CybertrainI18n.full_message(model_key, attr.to_sym, text) }
-          end
-
-          def objects
-            keys.flat_map do |name|
-              self[name].zip(types_of(name), full_messages_for(name)).map do |text, details, full|
-                Error.new(name, details[:error], text, full, details.except(:error))
-              end
-            end
-          end
-          alias to_a objects
-
-          # The framework yields the attribute and the message.
-          def each(&block)
-            return objects.each if block.nil?
-
-            block.arity == 2 ? objects.each { |error| yield error.attribute, error.message } : objects.each(&block)
-          end
-
-          def map(&) = objects.map(&)
-          def any?(&) = objects.any?(&)
-          def first = objects.first
-
-          def where(attr, type = nil)
-            objects.select { |error| error.attribute == attr.to_sym && (type.nil? || of_kind?(attr, type) && error.type == type) }
+            options = type if type.is_a?(Hash)
+            type = :invalid if type.is_a?(Hash)
+            add(attr, type, options.merge(message: called__spec(attr, message, options)))
           end
 
           def generate_message(attr, type = :invalid, options = {})
-            message_text(attr.to_sym, type, options.except(:value, :model, :attribute))
+            message = options[:message]
+            return FRAMEWORK unless message.respond_to?(:call)
+
+            generate_message(attr, type, options.merge(message: called__spec(attr, message, options)))
           end
 
-          def include?(attr) = self[attr.to_sym].any?
-          def has_key?(attr) = include?(attr)
-          def size = count
-          def attribute_names = keys
-        end
-
-        module RelationMethods
-          # Of an Array, over the records. Not to_ary, which Ruby asks for by
-          # itself, in the application's code too.
-          LIST = %i[map collect flat_map filter_map each_with_index each_with_object each_slice sort sort_by group_by
-                    index_by index_with partition reduce inject min_by max_by zip detect find_all reject to_set
-                    any? none? one? many? include? member? exclude? length [] take second third second_to_last
-                    entries values_at sample].freeze
-          LIST.each do |name|
-            define_method(name) { |*args, &block| to_a.public_send(name, *args, &block) }
-          end
-
-          def take(limit = nil) = limit ? to_a.first(limit) : to_a.first
-          # Article.exists?(3), Article.exists?(title: "One").
-          def exists?(*given)
-            return FRAMEWORK if given.empty?
-
-            case (condition = given.first)
-            when false then false
-            when nil, true then exists?
-            when Hash then where(condition).exists?
-            when Integer, String then where(id: condition.to_i).exists?
-            else raise ArgumentError, "exists? takes an id or a Hash of conditions, not #{condition.inspect}"
-            end
-          end
-
-          def first! = first || none!
-          def last! = last || none!
-
-          # Article.recent == [article]; the framework compares relations as
-          # any objects.
-          def ==(other) = other.is_a?(Array) ? to_a == other : equal?(other)
-
-          # One column too, which the framework reads with pluck_str,
-          # pluck_int and pluck_float.
-          def pluck(*columns)
-            return FRAMEWORK unless columns.one? && record_column_names.include?(columns[0].to_s)
-
-            to_a.map { |record| record.public_send(columns[0]) }
-          end
+          def messages = to_hash.tap { |all| all.default = [].freeze }
+          def details = group_by_attribute.transform_values { |list| list.map(&:details) }.tap { |all| all.default = [].freeze }
 
           private
 
-          def none! = raise(Cybertrain::RecordNotFound, "Couldn't find #{record_class_name}")
+          def called__spec(attr, message, options)
+            names = { attribute: CybertrainI18n.human_attribute_name(model_key, attr.to_s), model: CybertrainI18n.human_model_name(model_key) }
+            message.call(@record, names.merge(options.except(:message)))
+          end
         end
 
-        # What a model passes on to all: Article.pluck(:title).
-        module DelegatedMethods
-          %i[pluck take second third second_to_last first! last! many? none? sample exists?].each do |name|
-            define_method(name) { |*args, &block| all.public_send(name, *args, &block) }
-          end
+        # Of an Array, over the records. Not to_ary, which Ruby asks for by
+        # itself, in the application's code too.
+        module RelationMethods
+          def to_set = to_a.to_set
+          def [](*) = to_a[*]
         end
 
         module RecordMethods
@@ -324,11 +155,6 @@ module Cybertrain
             own = instance_variables - copy.instance_variables
             own.each { |name| copy.instance_variable_set(name, instance_variable_get(name)) }
             copy
-          end
-
-          def update!(attributes)
-            assign_attributes(attributes)
-            save!
           end
 
           def [](name) = read_attribute(name.to_sym)

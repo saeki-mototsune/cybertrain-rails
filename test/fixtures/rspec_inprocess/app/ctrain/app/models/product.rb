@@ -9,8 +9,8 @@ class Product
   validates :status, inclusion: { in: STATUSES }
   validates :quantity, numericality: { only_integer: true, greater_than: 0 }
 
-  # Not in the compiled program: Cybertrain::Errors has no added?.
-  def nameless? = errors.added?(:name, :blank)
+  # Not in the compiled program: a model has no has_attribute?.
+  def name_column? = has_attribute?(:name)
 
   # The framework's own errors.add, with a type or a text.
   def refuse_name = errors.add(:name)
